@@ -1,0 +1,19 @@
+{
+  "robot": "ROSOrin Pro",
+  "mode": "read_only_cameras",
+  "freshness_seconds": 3,
+  "sources": {
+    "robot": {
+      "label": "Robot RGB camera",
+      "kind": "ros_image_ssh",
+      "ssh_host": "ubuntu@192.168.1.177",
+      "ros_setup": "/opt/ros/humble/setup.bash",
+      "topic": "/depth_cam/rgb0/image_raw"
+    },
+    "workspace": {
+      "label": "External workspace · Logitech C270",
+      "kind": "usb",
+      "device": "/dev/v4l/by-id/usb-046d_C270_HD_WEBCAM_6ADCED10-video-index0"
+    }
+  }
+}

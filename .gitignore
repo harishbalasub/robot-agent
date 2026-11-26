@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.aws/
+.codex/
+.agents/
+.env
+.env.*
+session_logs/
+logs/
+
+*.log
+
+*.pt
+
+*.pth
+
+.~lock.*#

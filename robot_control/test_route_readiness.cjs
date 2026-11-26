@@ -1,0 +1,5 @@
+const assert=require('node:assert/strict'),{routeReadiness:r}=require('./route_readiness.js');
+const g={x:.369,y:-.708,yaw:Math.PI/2};const s={status:'PATH_READY',connection_age_seconds:.1,pose:{x:0,y:0},navigator_available:true,scan_age_seconds:.1,odom_age_seconds:.1,preview_age_seconds:1,map:{id:'m'},preview:{token:'t',map_id:'m',start:{x:0,y:0},goal:g}};
+assert.equal(r(s,g,false,false).code,'CLEARANCE');assert.equal(r(s,g,false,true).ready,true);
+for(const [patch,code] of [[{status:'PREVIEW_EXPIRED',preview:null},'PREVIEW'],[{preview_age_seconds:31},'EXPIRED'],[{scan_age_seconds:null},'SCAN'],[{odom_age_seconds:2},'ODOM'],[{connection_age_seconds:4},'CONNECTION'],[{pose:null},'POSE'],[{navigator_available:false},'NAVIGATOR'],[{map:{id:'other'}},'MAP'],[{pose:{x:.3,y:0}},'MOVED']])assert.equal(r({...s,...patch},g,false,true).code,code);
+assert.equal(r(s,{...g,x:1},false,true).code,'TARGET');assert.equal(r(s,g,false,true,false).code,'MISSION_REVIEW');assert.equal(r(s,g,true,true).code,'PENDING');console.log('Route readiness gates passed');

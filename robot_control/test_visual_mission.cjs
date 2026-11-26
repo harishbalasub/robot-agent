@@ -1,0 +1,5 @@
+const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict');const context={window:{}};vm.runInNewContext(fs.readFileSync(__dirname+'/visual_mission.js','utf8'),context);const check=context.window.RobotVisualMission.validate;
+const base={intent:'FIND_AND_STOP',target:'red cube',reference:'cube in front of box; nearest obstacle ahead',route_side:'RIGHT',reference_frame:'ROBOT_AT_MISSION_START',steps:['OBSERVE','CONFIRM_REFERENCES','PLAN_BYPASS','NAVIGATE','FIND_TARGET','STOP'],stop_condition:'Stop once cube is verified',clarification:''};
+assert.equal(check(base).target,'red cube');
+for(const patch of [{route_side:'UP'},{reference_frame:'CAMERA'},{target:''},{steps:['NAVIGATE','STOP']},{steps:['OBSERVE','CONFIRM_REFERENCES','NAVIGATE','PLAN_BYPASS','FIND_TARGET','STOP']},{steps:['GRASP','STOP']},{invented_detection:true}])assert.throws(()=>check({...base,...patch}));
+assert.equal(check({...base,intent:'CLARIFY',steps:[],clarification:'Which box?'}).intent,'CLARIFY');console.log('Visual mission contract tests passed');

@@ -1,0 +1,9 @@
+{
+  "ssh_host": "ubuntu@192.168.1.177",
+  "audio_device": "pulse",
+  "voice": "en-us",
+  "words_per_minute": 155,
+  "max_characters": 500,
+  "timeout_seconds": 35,
+  "pulse_sink": "alsa_output.usb-0c76_USB_PnP_Audio_Device-00.analog-stereo"
+}

@@ -1,0 +1,106 @@
+{
+  "robot": "ROSOrin Pro",
+  "ssh_host": "ubuntu@192.168.1.177",
+  "ros_setup": "/opt/ros/humble/setup.bash",
+  "workspace_setup": "/home/ubuntu/ros2_ws/install/setup.bash",
+  "map_frame": "map",
+  "base_frame": "base_footprint",
+  "scan_topic": "/scan",
+  "odom_topic": "/odom",
+  "map_topic": "/map",
+  "navigation_command_topic": "/agent_ui/navigation/cmd_vel",
+  "hardware_command_topic": "/controller/cmd_vel",
+  "max_linear_speed_m_s": 0.08,
+  "max_angular_speed_rad_s": 0.3,
+  "heartbeat_timeout_seconds": 3,
+  "preview_timeout_seconds": 30,
+  "max_goal_distance_m": 5,
+  "footprint": [
+    [
+      -0.2,
+      -0.16
+    ],
+    [
+      0.2,
+      -0.16
+    ],
+    [
+      0.2,
+      0.16
+    ],
+    [
+      -0.2,
+      0.16
+    ]
+  ],
+  "note": "Compact profile selected after user confirmed arm folded on 2026-11-23. Derived from published URDF collision bounds with margin. Select EXTENDED before extending arm; review actual chassis, arm and cable clearance before Run.",
+  "position_tolerance_m": 0.15,
+  "heading_tolerance_deg": 8,
+  "search_sensors": {
+    "rgb_topic": "/depth_cam/rgb0/image_raw",
+    "rgb_info_topic": "/depth_cam/rgb0/camera_info",
+    "depth_cloud_topic": "/depth_cam/depth0/points",
+    "map_frame": "map",
+    "base_frame": "base_footprint",
+    "obstacle_cloud_topic": "/agent_ui/search/depth_points"
+  },
+  "footprint_profiles": {
+    "EXTENDED": {
+      "label": "Extended arm / conservative",
+      "footprint": [
+        [
+          -0.25,
+          -0.25
+        ],
+        [
+          0.45,
+          -0.25
+        ],
+        [
+          0.45,
+          0.25
+        ],
+        [
+          -0.25,
+          0.25
+        ]
+      ],
+      "requires": "Arm within the conservative 0.70 \u00d7 0.50 m envelope"
+    },
+    "COMPACT_FOLDED": {
+      "label": "Arm folded close to chassis",
+      "footprint": [
+        [
+          -0.2,
+          -0.16
+        ],
+        [
+          0.2,
+          -0.16
+        ],
+        [
+          0.2,
+          0.16
+        ],
+        [
+          -0.2,
+          0.16
+        ]
+      ],
+      "requires": "Human confirms the complete physical arm, gripper and cables fit inside 0.40 \u00d7 0.32 m; based on URDF collision meshes with margin"
+    }
+  },
+  "default_footprint_profile": "COMPACT_FOLDED",
+  "search_motion_profile": "LEGACY_NAV2",
+  "allow_strafing": false,
+  "progress_timeout_seconds": 60.0,
+  "navigation_timeout_seconds": 120.0,
+  "navigation_backend": "NATIVE_TEB",
+  "native_map_file": "maps/native_room.yaml",
+  "native_initial_pose": {
+    "x": 0.14522989413513157,
+    "y": -0.21899288671436581,
+    "yaw": -1.031578589051345
+  },
+  "mapping_mode": "LIVE_SLAM"
+}

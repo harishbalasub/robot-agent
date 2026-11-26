@@ -1,0 +1,215 @@
+ROSOrin Pro navigation control audit — 2026-11-25
+
+Scope and limits
+Reviewed navigation_worker.py, navigation_gateway.py, navigation_contract.py,
+navigation.json, navigation_ui.js, navigation_chat.js, route_readiness.js,
+search_gateway.py, search_executor.py, search_geometry.py, search_ui.js and
+rgbd_search_observer.py. This covers the app-owned goal-to-velocity chain.
+The robot was unreachable at 192.168.1.177 during this review. Its base driver,
+encoder calibration, live ROS graph and newly loaded parameters were not verified.
+No robot movement or controller changes were made during this review. The earlier
+requested timeout fix finished loading in the gateway; onboard activation still
+requires reconnecting and starting the managed mapping/navigation stack.
+
+Main conclusion
+The target is passed consistently from SELECT_VIEWPOINT to NavigateToPose, and
+arrival requires the correct action ID plus measured destination position/heading.
+However, premature failures remain possible. Passing software tests does not
+establish forward-driving performance. The latest 15-second stop was a Nav2
+progress failure; it was not an arrival. Extending that timeout treats the observed
+cutoff but does not prove the controller will begin driving forward.
+
+CONFIRMED DEFECTS / CONTROL-FLOW GAPS
+
+1. HIGH: The 10-second pause does not pause Nav2 itself.
+   navigation_worker.py:148-162, 209-213, 302
+   The relay publishes zero during a sensor/TF gap, but NavigateToPose remains
+   active. Its own control/progress/planning timers continue. Humble Nav2 throws
+   when getRobotPose fails, outside the controller-command patience try/catch;
+   therefore Nav2 may abort before our 10-second recovery period expires. Our
+   simple PipelineSequence contains no recovery/retry that would preserve and
+   resume this same goal after that failure. Raising failure_tolerance alone
+   will not cover that getRobotPose branch.
+   Consequence: the promised ten-second recovery is not guaranteed end to end.
+   Correction: explicit paused-goal lifecycle, preserve target and reason, wait
+   for fresh updates, and resume/reissue the SAME goal within a bounded recovery
+   policy. User cancellation and genuine blocked-route errors must remain distinct.
+   Primary source: https://github.com/ros-navigation/navigation2/blob/humble/nav2_controller/src/controller_server.cpp
+
+2. HIGH: Stop while idle can permanently block subsequent navigation.
+   navigation_worker.py:143-146, 252, 288, 304-306
+   cancel() sets cancel_pending=True even if no action handle exists. The no-handle
+   settling branch changes status to STOPPED but does not clear cancel_pending.
+   Only an action result normally clears it. navigate() then rejects all goals.
+   Reproduced offline with the actual cancel function and no action handle.
+   Correction: clear pending cancellation after verified idle/stationary settling;
+   retain action identity checks for cancellation before asynchronous acceptance.
+
+3. HIGH: A temporarily stale ARRIVED snapshot becomes an immediate failure.
+   search_gateway.py:129-135; navigation_contract.py:188 onward
+   verified_action_arrival correctly rejects missing/stale pose, but the following
+   status==ARRIVED branch immediately cancels and raises a destination mismatch.
+   It does not distinguish unavailable evidence from a fresh, wrong destination.
+   Reproduced with ARRIVED, matching action ID, missing pose and 3.1-second state
+   age. It immediately emitted a cancellation rather than waiting ten seconds.
+   The onboard action-result callback also makes its arrival decision from a
+   single pose() call, so a transient missing transform can convert Nav2 success
+   into NAVIGATION_FAILED without a post-result verification grace period.
+   Correction: await fresh pose evidence before deciding; preserve true position
+   mismatch as a separate failure and never relax destination tolerances.
+
+4. HIGH: Blocking work shares the velocity-gate execution thread.
+   navigation_worker.py:299, 314-317, 352 onward;
+   rgbd_search_observer.py:52-59
+   rclpy.spin_once runs image/depth callbacks, point-cloud conversion/voxelization,
+   TF callbacks and velocity relay on one thread. Map PNG encoding, JSON output
+   and stdout flushing also occur on that thread. If those operations stall,
+   heartbeat checks and zero publishing cannot run on time. The gateway can then
+   see stale updates even while the network itself is functional.
+   This is a confirmed scheduling dependency, not a measured diagnosis of the
+   prior physical run. The base-driver command watchdog was not verified.
+   Correction: isolate the short control/watchdog path from sensing, encoding and
+   network output; verify an independent base-controller velocity timeout.
+
+5. MEDIUM: Original cancellation reasons are lost, and worker events are dropped.
+   navigation_worker.py:143-146, 286-292;
+   navigation_gateway.py:20-31
+   cancel(reason) stores the useful reason, but the action-result callback replaces
+   it with a generic Nav2 result. The worker emits STOP_REQUESTED, NAVIGATION_RESULT
+   and pause/recovery events, but NavigationManager.read does not retain event
+   messages. Saved search traces therefore omit the decisive onboard reason.
+   Correction: preserve originating stop reason and action result separately;
+   store timestamped worker events with the action ID in the session log.
+
+6. MEDIUM: A reachable grid path is not proof a forward-only controller can execute it.
+   navigation_worker.py:193-212; search_gateway.py:102-103;
+   search_geometry.py:64-89
+   NavFn plans positions; DWB chooses executable local velocities. Disabling y and
+   reverse motion changes the available maneuvers but the planner is still the
+   same position-grid planner. There is no explicit initial-heading stage or
+   nonholonomic path-feasibility guarantee. Fixed staging headings can require
+   large turns; the final observation heading may differ from travel direction.
+   This is a confirmed architecture limitation, not proof of the remaining cause
+   of non-forward motion. Controller scoring, local costmap and raw/relayed
+   velocity must be observed in the next controlled test before further tuning.
+   Correction: establish an isolated turn-then-forward navigation acceptance test;
+   use a coherent controller/planner policy rather than adding independent gates.
+
+7. MEDIUM: Time budgets are still independent rather than coordinated.
+   navigation.json; search_gateway.py:45, 122, 142, 275;
+   search_executor.py:12-15
+   Progress allowance is now 60s, per-drive timeout 120s, whole search <=180s,
+   vision wait 25s, stationary verification 5s, and heartbeat 3s. Sensor pauses
+   consume progress/action/mission time; three viewpoints are not guaranteed to
+   fit. At 0.08m/s a 5m straight drive takes >=62.5s before turns and detours.
+   Correction: expose one remaining mission budget and an explicit pause policy;
+   distinguish exhausted mission budget from blocked route and update loss.
+   The 3-second heartbeat is intentionally separate from the sensor recovery
+   grace period; losing page authorization still stops the robot.
+
+8. MEDIUM: Freshness checks often measure callback receipt, not sensor capture time.
+   navigation_worker.py:98-110; rgbd_search_observer.py:52-80
+   scan/odom ages and motion_ready use local callback receipt time. Buffered old
+   messages can look newly received. Stationary synchronized sensing also checks
+   RGB/depth pairing and TF availability, but does not by itself establish that
+   the source capture timestamp is current relative to the robot clock.
+   Correction: check both source timestamps and receipt times with clock-offset
+   diagnostics; do not simply increase all freshness tolerances.
+
+9. MEDIUM: Footprint acknowledgement verifies dimensions, not placement.
+   navigation_worker.py:46-53
+   The check compares four edge lengths. It does not verify footprint center,
+   orientation relative to the body, or frame. A rectangle with the correct
+   dimensions shifted 1m passed the actual checker in an offline reproduction.
+   Normal costmap output should be correctly placed, but the acknowledgement does
+   not prove the stronger claim displayed in the UI.
+   Correction: transform published polygons into the body frame and compare
+   vertices/center and freshness, not edge lengths alone.
+
+10. MEDIUM: Viewpoint discovery can stall without exploration; map coordinates can drift.
+    search_geometry.py:64-89; search_executor.py:69-81
+    Candidate offsets are fixed and obstacle bounds are anchored once. If all
+    reveal goals are unknown, only staging goals may remain. A staging pose keeps
+    the start heading and may not improve visibility. The loop can exhaust its
+    candidates without mapping behind the box. SLAM corrections can also change
+    the relationship between saved map coordinates and the physical obstacle.
+    Correction: report staging versus reveal explicitly; revalidate reference and
+    map-frame stability before dispatch, while retaining the selected goal during
+    an active drive. Autonomous exploration remains unimplemented.
+
+11. MEDIUM: Some checks still fail immediately despite the recovery window.
+    search_gateway.py:79-87, 129-149; navigation_worker.py:128-133
+    Between app guard and worker ready(), a fresh-to-stale transition may cause an
+    immediate RPC error. Observation retries only one TF exception text for 2s.
+    Failed heartbeat RPCs during navigation can raise directly. Stop verification
+    gives up in 5s. These paths are not coordinated with the 10s recovery policy.
+    Correction: classify transient transport/TF errors and apply a shared bounded
+    recovery policy; do not retry explicit user stops or real occupied routes.
+
+12. LOW/MEDIUM: Configuration and UI can disagree after updates.
+    navigation_gateway.py:8-18; navigation_worker.py:177-215;
+    search_ui.js:5,15; navigation_ui.js:26
+    Gateway config is read when constructed; worker code on connect; Nav2 params
+    only on start_mapping. Existing workers/stacks do not adopt file edits.
+    UI text still mentions scan turns and labels the controller as the earlier
+    profile despite no-strafing changes. Browser cache/query build labels differ.
+    Correction: show config/build version and actual loaded motion limits; reject
+    incompatible stack versions and update UI descriptions from the live contract.
+
+ADDITIONAL INTEGRATION RISKS TO VERIFY ON HARDWARE
+
+- Command ownership: the UI publishes directly to /controller/cmd_vel and has no
+  command multiplexer/ownership enforcement against the manufacturer app or
+  another ROS publisher. An active second publisher could fight our commands.
+  Inspect live publishers and disable competing motion sources for testing.
+- Velocity relay changes: requested velocity is clamped downstream of DWB. The
+  normal configured caps match, but inherited/external settings or rotation-only
+  mode can make executed motion differ from DWB's simulated trajectory.
+- No fresh-controller-command timeout in the app relay: if Nav2 stops publishing
+  while the action remains active and sensors stay fresh, no dedicated command-age
+  watchdog zeros the last velocity. Actual severity depends on the unverified
+  hardware/base-driver watchdog. This needs verification, not an assumption.
+- Depth self returns: this code has no explicit robot-body/arm self-filter before
+  publishing the obstacle cloud. Costmap footprint clearing may remove some self
+  returns but does not establish that the folded arm cannot affect local costs.
+- Map rendering: image loading is asynchronous; state/map metadata may advance
+  before the matching PNG arrives. The image endpoint ignores requested version.
+  The route/robot can temporarily be drawn against a different map image.
+- Preview-start validation checks position change but not heading change. An
+  offline test accepted a preview after a 180-degree rotation in place. Nav2
+  replans, limiting the effect for ordinary goal navigation, but the preview no
+  longer represents exactly what was reviewed.
+- Collision-free endpoint and path do not guarantee visibility; target verification
+  may still fail legitimately after successful navigation.
+
+What is correct in the current code
+- Selected viewpoint goal is the goal passed to NavigateToPose.
+- Arrival requires current action identity, fresh pose, <=5cm position error and
+  <=5deg heading error; a turn alone cannot satisfy it for a distant viewpoint.
+- The new search contract has no target verification before NAVIGATE returns and
+  no scan fallback after a navigation failure.
+- DWB lateral velocity bounds are zero in the managed no-strafing configuration;
+  the relay rejects unexpected lateral velocity rather than silently removing it.
+- Manual stop, bounded velocity and heartbeat protection remain present.
+
+Validation performed
+- All 91 robot Python tests passed.
+- Four JavaScript suites passed: search UI, coordinate-chat parser, route readiness,
+  and visual mission contract.
+- Additional offline reproductions demonstrated the stale-ARRIVED cancellation,
+  idle-stop pending flag, shifted-footprint false acknowledgement and preview
+  heading omission. These were read-only exercises, not additional source fixes.
+- Checked Humble Nav2 controller source to distinguish app-side pause from native
+  action abort behavior. Did not assume every proposed bug was the observed cause.
+- No hardware motion test, ROS command-publisher inventory or base firmware audit
+  was possible while the robot was unreachable.
+
+Recommended order
+1. Fix cancellation state and retain onboard event/stop reasons.
+2. Make transient update recovery cover Nav2 action state and arrival verification.
+3. Isolate/verify the velocity watchdog and check competing command publishers.
+4. Test one clear 0.5m forward goal, then a turn-plus-0.5m goal, recording Nav2 raw
+   command, relayed command, odometry, TF age and action result. Do not start with
+   the cube-search scenario. Diagnose observed forward command versus actual
+   movement before changing DWB scoring.
+5. Only after those pass, test the selected viewpoint and RGB-D search sequence.

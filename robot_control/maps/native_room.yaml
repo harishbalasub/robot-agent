@@ -1,0 +1,10 @@
+free_thresh: 0.25
+image: native_room.pgm
+mode: trinary
+negate: 0
+occupied_thresh: 0.65
+origin:
+- -3.34
+- -1.4
+- 0
+resolution: 0.05
