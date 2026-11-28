@@ -1,0 +1,297 @@
+{
+  "schema_version": 1,
+  "skills": [
+    {
+      "name": "NAVIGATE",
+      "robot": "ROSOrin Pro",
+      "description": "Drive to a confirmed map pose using the native navigation controller/Nav2. Verify arrival before search observations.",
+      "availability": "Manual route controls and search behavior tree",
+      "parameters": {
+        "goal": "map x/y in metres; yaw in radians (UI heading in degrees)",
+        "arrival_tolerance": "15 cm and 8 degrees",
+        "requires": "Validated route; human confirmation for manual routes and each search viewpoint"
+      },
+      "outputs": [
+        "Navigation status and measured arrival; failure/recovery events"
+      ]
+    },
+    {
+      "name": "SELECT_VIEWPOINT",
+      "robot": "ROSOrin Pro",
+      "description": "Suggest a reachable observation pose on the requested side of the obstacle. Wait for the human to confirm or change the orange map target and heading every time.",
+      "availability": "Search behavior tree",
+      "parameters": {
+        "preferred_side": "AUTO, LEFT or RIGHT",
+        "reference": "Mission obstacle and starting viewpoint",
+        "selection": "Human-confirmed map x/y/yaw"
+      },
+      "outputs": [
+        "Confirmed viewpoint and heading; no movement"
+      ]
+    },
+    {
+      "name": "VALIDATE_PATH",
+      "robot": "ROSOrin Pro",
+      "description": "Request a route to the selected map pose before navigation.",
+      "availability": "Search behavior tree; manual Preview path",
+      "parameters": {
+        "goal": "Selected map x/y/yaw"
+      },
+      "outputs": [
+        "Planned route or planning failure; no movement"
+      ]
+    },
+    {
+      "name": "START_MAPPING",
+      "robot": "ROSOrin Pro",
+      "description": "Start the live SLAM mapping stack and display the room map. This does not drive around the room automatically.",
+      "availability": "Map controls and chat: start mapping",
+      "parameters": {},
+      "outputs": [
+        "Live occupancy map and robot pose"
+      ]
+    },
+    {
+      "name": "OBSERVE_RGBD",
+      "robot": "ROSOrin Pro",
+      "description": "Capture a fresh RGB-D observation with robot pose and depth geometry.",
+      "availability": "Search behavior tree",
+      "parameters": {},
+      "outputs": [
+        "Observation ID, image timestamp, pose and obstacle points"
+      ]
+    },
+    {
+      "name": "RESOLVE_REFERENCE_OBSTACLE",
+      "robot": "ROSOrin Pro",
+      "description": "Resolve the obstacle ahead from measured depth; request a human reference choice when ambiguous.",
+      "availability": "Search behavior tree",
+      "parameters": {
+        "reference": "Obstacle ahead, anchored to mission-start pose"
+      },
+      "outputs": [
+        "Reference obstacle and initial behind-region"
+      ]
+    },
+    {
+      "name": "VERIFY_TARGET",
+      "robot": "ROSOrin Pro",
+      "description": "Check the camera for the red cube and ground the claim with depth. Search completion also requires evidence in the mission behind-region.",
+      "availability": "Search behavior tree, after verified arrival",
+      "parameters": {
+        "target": "RED_CUBE"
+      },
+      "outputs": [
+        "Verified target evidence or no verified match"
+      ]
+    },
+    {
+      "name": "SCAN_CAMERA_ARM",
+      "robot": "ROSOrin Pro",
+      "description": "Scan visible objects with the arm-mounted RGB-D camera while the base stays stopped.",
+      "modes": {
+        "inventory": "Complete all three views; record objects and map those supported by measured depth.",
+        "target_search": "Check the mission target at each view; may finish early when the target is verified."
+      },
+      "parameters": {
+        "offsets_degrees": [
+          [
+            0,
+            20
+          ],
+          [
+            30,
+            20
+          ],
+          [
+            -30,
+            20
+          ]
+        ],
+        "reference": "Measured initial arm pose; positive pan means left",
+        "restore_initial_pose": true
+      },
+      "sequence": [
+        "Stop and verify stationary base",
+        "Measure initial arm pose and validate sweep limits",
+        "Tilt up 20 degrees; settle and capture",
+        "Pan left 30 degrees from initial heading; settle and capture",
+        "Pan right 30 degrees from initial heading (60 degrees from left view); settle and capture",
+        "Restore and verify initial arm pose"
+      ],
+      "preconditions": [
+        "Human confirms arm-sweep clearance",
+        "No active navigation",
+        "Measured servo feedback and camera transforms available",
+        "Fresh RGB-D and mapping connection; selected vision-provider key available"
+      ],
+      "outputs": [
+        "Per-view images and recognized objects",
+        "Measured map positions when depth supports localization",
+        "Recognition warnings and restoration status"
+      ],
+      "recognition_failure_policy": "Reject malformed detections individually. Log provider errors or timeouts for the capture and continue remaining views. Missing recognition is not evidence of absence.",
+      "motion_failure_policy": "Stop on cancellation, connection or motion verification failure. Do not blindly restore an unverified arm; require inspection/restoration before navigation.",
+      "entrypoint": {
+        "method": "POST",
+        "path": "/api/robot/search/start_inventory",
+        "body": {
+          "clearance_confirmed": true
+        }
+      },
+      "ui": "Scan camera arm and map objects",
+      "availability": "Search behavior tree and standalone inventory button"
+    },
+    {
+      "name": "SCAN_RELOCALIZE",
+      "robot": "ROSOrin Pro",
+      "description": "Stop, rotate through +45\u00b0, center, -45\u00b0, center, then require fresh map/localization before selecting another viewpoint.",
+      "availability": "Search recovery behavior tree",
+      "parameters": {
+        "heading_offsets_degrees": [
+          45,
+          0,
+          -45,
+          0
+        ],
+        "max_consecutive_recoveries": 3,
+        "reset": "Verified arrival"
+      },
+      "outputs": [
+        "Refreshed scene/reference or recovery failure"
+      ]
+    },
+    {
+      "name": "SELECT_SCAN_HEADING",
+      "robot": "ROSOrin Pro",
+      "description": "Choose a 30-degree base scan heading from the requested side.",
+      "availability": "Supported search primitive; not used in the current default tree",
+      "parameters": {
+        "preferred_side": "AUTO, LEFT or RIGHT"
+      },
+      "outputs": [
+        "Rotation goal; no movement"
+      ]
+    },
+    {
+      "name": "VALIDATE_ROTATION",
+      "robot": "ROSOrin Pro",
+      "description": "Check clearance for the selected base rotation.",
+      "availability": "Supported search primitive and scan recovery",
+      "parameters": {
+        "goal": "Selected rotation pose"
+      },
+      "outputs": [
+        "Rotation clearance result; no movement"
+      ]
+    },
+    {
+      "name": "ROTATE_RELATIVE",
+      "robot": "ROSOrin Pro",
+      "description": "Execute a validated base turn and verify the base has stopped.",
+      "availability": "Supported search primitive and scan recovery",
+      "parameters": {
+        "goal": "Previously selected and validated heading"
+      },
+      "outputs": [
+        "Turn completion and stationary feedback"
+      ]
+    },
+    {
+      "name": "STOP_AND_VERIFY_STATIONARY",
+      "robot": "ROSOrin Pro",
+      "description": "Stop motion and confirm stationary feedback.",
+      "availability": "Search behavior tree",
+      "parameters": {},
+      "outputs": [
+        "Verified stationary state"
+      ]
+    },
+    {
+      "name": "REPORT_WITH_EVIDENCE",
+      "robot": "ROSOrin Pro",
+      "description": "Report search success only with verified target evidence and a stopped robot.",
+      "availability": "Search behavior tree",
+      "parameters": {},
+      "outputs": [
+        "Target evidence and successful search result"
+      ]
+    },
+    {
+      "name": "STOP_AND_REQUEST_HELP",
+      "robot": "ROSOrin Pro",
+      "description": "Stop the search on terminal failure and report why help is required.",
+      "availability": "Search failure handler; not a freely selectable LLM action",
+      "parameters": {},
+      "outputs": [
+        "Failure reason and stopped mission status"
+      ]
+    },
+    {
+      "name": "SPEAK",
+      "robot": "ROSOrin Pro",
+      "description": "Speak supplied text through the robot speaker.",
+      "availability": "Chat: Say, I am ready",
+      "parameters": {
+        "text": "Text to speak"
+      },
+      "outputs": [
+        "Speech status"
+      ]
+    },
+    {
+      "name": "CHECK_CAMERA_AND_SPEAK",
+      "robot": "ROSOrin Pro",
+      "description": "Inspect the current camera image for a red cube and speak yes, no or uncertain. Does not navigate or provide 3D target verification.",
+      "availability": "Chat: Check the camera for a red cube and say whether it is visible",
+      "parameters": {
+        "target": "Red cube in the current image"
+      },
+      "outputs": [
+        "Visible / not visible / uncertain and spoken answer"
+      ]
+    },
+    {
+      "name": "RESTORE_CAMERA_ARM",
+      "robot": "ROSOrin Pro",
+      "description": "Restore the remembered initial camera-arm pose after an interrupted scan, when feedback and clearance permit.",
+      "availability": "Restore camera arm button",
+      "parameters": {
+        "requires": "Remembered initial pose, no active search, checked arm clearance"
+      },
+      "outputs": [
+        "Restoration status"
+      ]
+    },
+    {
+      "name": "PICK_OBJECT",
+      "robot": "ROSOrin Pro",
+      "description": "Measure the red cube with fresh RGB-D. Skip base movement if reachable; otherwise suggest a local pre-grasp pose (human may edit map position and heading), require human route confirmation, navigate through the existing controller, then reobserve and validate reach. After arm clearance approval, approach, verify alignment using fresh RGB-D and measured arm pose, then automatically close and lift. Stop if alignment cannot be verified.",
+      "availability": "Chat: Pick up the red cube; shared mission behavior tree",
+      "parameters": {
+        "target": "red cube within stationary arm reach",
+        "base_motion": "Human-reviewed map target within 75 cm using native navigation (15 cm / 8 degrees). Reobserve after travel; repeat approach review if still out of reach or navigation fails. Navigation arrival never authorizes grasp without fresh RGB-D reach and IK checks."
+      },
+      "outputs": [
+        "Grasp preview and staged arm status",
+        "Human-verified holding status; joint feedback faults stop subsequent motion",
+        "Visible conditional pickup tree and fresh post-arrival grasp preview"
+      ]
+    },
+    {
+      "name": "PLACE_OBJECT",
+      "robot": "ROSOrin Pro",
+      "description": "Return the held cube to its saved pickup location while the base remains unchanged. Human confirms surface clearance, support before release, and successful placement.",
+      "availability": "Chat: Place the object back; supervised Pick and place panel",
+      "parameters": {
+        "destination": "Original pickup location only",
+        "requires": "Current session holding state and unchanged base pose"
+      },
+      "outputs": [
+        "Placement preview",
+        "Human-verified placement; explicit separate initial-arm restoration"
+      ]
+    }
+  ],
+  "description": "Implemented ROSOrin Pro capabilities. Availability distinguishes behavior-tree actions, standalone commands and recovery helpers; catalog entries do not enable arbitrary tree composition."
+}

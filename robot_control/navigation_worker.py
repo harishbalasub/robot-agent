@@ -34,6 +34,19 @@ def main():
     from search_geometry import side_path_valid
     cfg['search_sensors'].setdefault('obstacle_cloud_topic','/agent_ui/search/depth_points')
     observer=RGBDSearchObserver(node,tf,cfg['search_sensors']);search_mode={'enabled':False,'constraint':None}
+    from arm_scan import ArmScanDriver
+    def arm_stationary():
+        with messages.mutex:
+            if eof.is_set() or any(r.get('command')=='cancel' for r in messages.queue):raise ValueError('Arm scan interrupted by stop or disconnected gateway')
+        if state['active'] or nav_pending[0] or time.monotonic()-last_odom[0]>1.5 or max(abs(v) for v in state['velocity'])>.02:
+            raise ValueError('Camera arm scan requires fresh stationary base feedback')
+    arm=ArmScanDriver(node,tf,arm_stationary)
+    manipulation_heartbeat=[0.]
+    def manipulation_guard():
+        arm_stationary()
+        if time.monotonic()-manipulation_heartbeat[0]>3:raise ValueError('Manipulation browser heartbeat lost')
+    from manipulation import Manipulation
+    manipulation=Manipulation(node,arm,observer,lambda:pose(),manipulation_guard)
     messages=queue.Queue();eof=threading.Event();children=[];temporary=None;log=None
     state={'navigation_supervision':'NATIVE_NAV2' if native else 'APP','navigation_backend':cfg.get('navigation_backend','LEGACY_NAV2'),'obstacle_avoidance_enabled':False,'obstacle_sources':[],'footprint_profile':cfg.get('default_footprint_profile','EXTENDED'),'footprint_verified':False,'footprint':cfg['footprint'],'map':None,'pose':None,'scan':None,'velocity':[0.,0.,0.],'status':'CONNECTED','search_motion_profile':cfg.get('search_motion_profile','LEGACY_NAV2'),'mode':'observe','owned_stack':False,'path':None,'path_poses':None,'preview':None,'active':False,'reason':None,'feedback':None}
     grid=[None];costmap=[None];last_costmap=[0.];last_map=[0.];last_scan=[0.];last_odom=[0.];last_heartbeat=[0.];active_handle=[None];nav_pending=[False];cancel_pending=[False];preview_future=[None];last_output=[0.];mapping_started=[0.]
@@ -41,7 +54,10 @@ def main():
     def reply(identifier,result=None,error=None):emit(id=identifier,result=result,error=error)
     def read():
         for line in sys.stdin:
-            try:messages.put(json.loads(line))
+            try:
+                request=json.loads(line)
+                if request.get('command')=='heartbeat':manipulation_heartbeat[0]=time.monotonic()
+                messages.put(request)
             except ValueError:pass
         eof.set()
     threading.Thread(target=read,daemon=True).start()
@@ -150,6 +166,9 @@ def main():
             except Exception:state['reason']='Cancellation response unavailable; zero velocity remains enforced'
     def cancel(reason):
         state.update(active=False,status='STOPPING',reason=reason);cancel_pending[0]=True;zero()
+        if arm.initial is not None:
+            try:arm.hold()
+            except Exception as error:event('ARM_HOLD_UNVERIFIED',reason=str(error))
         if native and (native_action['target'] is not None or nav_pending[0]):
             if native_cancel.service_is_ready():
                 request=CancelGoal.Request()
@@ -309,6 +328,7 @@ def main():
             except Exception as error:preview_future[0]=None;reply(identifier,error=str(error))
         future.add_done_callback(accepted)
     def navigate(identifier,request):
+        if arm.initial is not None:raise ValueError('Restore the camera arm before navigating')
         if request.get('ready_confirmed') is not True:raise ValueError('Check the room and robot readiness before navigating')
         if not state['owned_stack']:raise ValueError('Navigation requires the UI-managed stack and its velocity gate')
         if state['active'] or nav_pending[0] or active_handle[0] is not None or cancel_pending[0]:raise ValueError('Wait for navigation cancellation to settle before starting another action')
@@ -323,7 +343,8 @@ def main():
         state['rotation_only']=state['preview'].get('rotation_only',False)
         target=dict(state['preview']['goal']);scope['require_free_goal'](target,state['map'],grid[0])
         action_id=uuid4().hex
-        if native:
+        pickup_precision=request.get('_pickup_precision',False)
+        if native and not pickup_precision:
             if not native_client.service_is_ready():raise ValueError('Native set_pose interface is not ready')
             from native_stack import native_pose_request
             native_action.update(uuid=None,target=target,local_id=action_id,request=None,submitted_stamp=node.get_clock().now().nanoseconds)
@@ -348,7 +369,7 @@ def main():
             path.poses=[stamped(pose) for pose in scope['search_route_poses'](state['path_poses'],state['rotation_only'])];action.path=path;client=follower
             route_mode='VALIDATED_PATH_FOLLOWER'
         else:
-            action=NavigateToPose.Goal();action.pose=stamped(target);action.behavior_tree=state['bt_path'];client=navigator;route_mode='NAVIGATE_TO_POSE'
+            action=NavigateToPose.Goal();action.pose=stamped(target);action.behavior_tree=(os.path.join(os.path.dirname(state['bt_path']),'pickup.xml') if pickup_precision else state['bt_path']);client=navigator;route_mode='PICKUP_PRECISION_NAV2' if pickup_precision else 'NAVIGATE_TO_POSE'
         nav_pending[0]=True;cancel_pending[0]=False;last_heartbeat[0]=time.monotonic();state.update(status='NAVIGATION_REQUESTED',reason=None,action_id=action_id,route_mode=route_mode,feedback=None);state['preview']=None
         def feedback(message):
             if state.get('action_id')==action_id:state['feedback']={'distance_remaining_m':getattr(message.feedback,'distance_remaining',getattr(message.feedback,'distance_to_goal',None)),'recoveries':getattr(message.feedback,'number_of_recoveries',0),'action_id':action_id}
@@ -367,7 +388,7 @@ def main():
                     if state.get('action_id')!=action_id:return
                     state['active']=False;active_handle[0]=None;zero();cancel_pending[0]=False
                     try:
-                        response=r.result();position=pose();arrived=position and math.hypot(position['x']-target['x'],position['y']-target['y'])<=cfg.get('position_tolerance_m',.05) and abs(math.atan2(math.sin(position['yaw']-target['yaw']),math.cos(position['yaw']-target['yaw'])))<=math.radians(cfg.get('heading_tolerance_deg',5))
+                        response=r.result();position=pose();arrived=position and math.hypot(position['x']-target['x'],position['y']-target['y'])<=(.025 if pickup_precision else cfg.get('position_tolerance_m',.05)) and abs(math.atan2(math.sin(position['yaw']-target['yaw']),math.cos(position['yaw']-target['yaw'])))<=math.radians(cfg.get('heading_tolerance_deg',5))
                         state['status']='ARRIVED' if response.status==4 and arrived else 'CANCELLED' if response.status==5 else 'NAVIGATION_FAILED';state['reason']=None if state['status']=='ARRIVED' else 'Nav2 action '+('cancelled' if response.status==5 else 'failed')+'; measured destination not reached (action status '+str(response.status)+')';event('NAVIGATION_RESULT',status=state['status'],goal=target,pose=position)
                     except Exception as error:state.update(status='NAVIGATION_FAILED',reason=str(error))
                 handle.get_result_async().add_done_callback(result)
@@ -392,12 +413,37 @@ def main():
             for _ in range(min(messages.qsize(),20)):
                 request=messages.get();identifier=request.get('id');command=request.get('command')
                 try:
-                    if command=='scene_snapshot':
+                    if manipulation.locked and command not in ('manipulation','heartbeat','cancel'):raise ValueError('Finish pickup/place and restore the arm before navigation, mapping changes or scanning')
+                    if command=='pickup_navigate':
+                        if search_mode['enabled'] or not state.get('preview'):raise ValueError('Stop search and preview the pickup route first')
+                        manipulation_heartbeat[0]=time.monotonic()
+                        manipulation.authorize_navigation(request['token'],state['preview']['goal'])
+                        pickup_goal=dict(state['preview']['goal'])
+                        if not native:raise ValueError('Pickup precision approach requires the native Nav2 stack')
+                        navigate(identifier,request)
+                        manipulation.state.update(status='BASE_NAVIGATING',navigation_action_id=state['action_id'],confirmed_goal=pickup_goal)
+                        manipulation.plan=None
+                    elif command=='manipulation':
+                        if search_mode['enabled'] or arm.initial is not None:raise ValueError('Stop search and restore camera scan before manipulation')
+                        manipulation_heartbeat[0]=time.monotonic()
+                        result=manipulation.step(request);event('MANIPULATION_STAGE',action=request['action'],status=result['status'],target_arm_m=result.get('target_arm_m'));reply(identifier,result)
+                    elif command=='arm_scan_begin':
+                        if not search_mode['enabled']:raise ValueError('Arm scanning requires an active search')
+                        rgb=observer.messages.get('rgb')
+                        if not rgb:raise ValueError('Robot camera unavailable')
+                        reply(identifier,arm.begin(rgb[0].header.frame_id))
+                    elif command=='arm_scan_next':reply(identifier,arm.move())
+                    elif command=='arm_scan_restore':reply(identifier,arm.move(restore=True))
+                    elif command=='scene_snapshot':
                         if state['active'] or nav_pending[0]:raise ValueError('Stop before observing the search scene')
-                        current=ready();reply(identifier,observer.snapshot(current,state['map']['id']))
+                        current=ready();scene=observer.snapshot(current,state['map']['id']);arm.verify_capture(scene['image_stamp']);reply(identifier,scene)
+                    elif command=='ground_inventory':
+                        arm_stationary();records=observer.inventory(request['observation_id'],request['objects'],ready());
+                        for record in records:arm.verify_capture(record['image_stamp'])
+                        reply(identifier,{'objects':records})
                     elif command=='ground_target':
                         if state['active'] or nav_pending[0]:raise ValueError('Stop before target verification')
-                        reply(identifier,observer.ground(request['observation_id'],request['bbox'],ready(),None,None))
+                        evidence=observer.ground(request['observation_id'],request['bbox'],ready(),None,None);arm.verify_capture(evidence['image_stamp']);reply(identifier,evidence)
                     elif command=='preview_rotation':
                         if state['active'] or nav_pending[0]:raise ValueError('Stop before previewing a scan turn')
                         current=ready();target=scope['goal'](request['goal'])
@@ -424,7 +470,11 @@ def main():
                     elif command=='start_mapping':start_stack();reply(identifier,{'status':state['status']})
                     elif command=='preview':plan(identifier,request)
                     elif command=='navigate':navigate(identifier,request)
-                    elif command=='cancel':cancel('Stop requested by user');reply(identifier,{'status':'STOPPING'})
+                    elif command=='cancel':
+                        cancel('Stop requested by user')
+                        if manipulation.locked:manipulation.state.update(status='NEEDS_HELP',error='Manipulation stopped; inspect arm and any held object before recovery')
+                        elif manipulation.state.get('status') in ('BASE_NAVIGATING','BASE_ARRIVED','BASE_APPROACH_REVIEW','PICK_PREVIEW'):manipulation.state={'status':'IDLE'}
+                        reply(identifier,{'status':'STOPPING'})
                     elif command=='heartbeat':last_heartbeat[0]=now;reply(identifier,{'status':'OK'})
                     elif command=='initial_pose':
                         if state['active'] or nav_pending[0]:raise ValueError('Stop navigation before changing localization')
@@ -437,7 +487,8 @@ def main():
                     state.update(preview=None,path=None,status='PREVIEW_EXPIRED',reason='Preview the path again')
                 state['map_age_seconds']=round(now-last_map[0],3) if last_map[0] else None
                 state['costmap_age_seconds']=round(now-last_costmap[0],3) if last_costmap[0] else None
-                state['rgbd']=observer.health();state['search_mode']=search_mode['enabled']
+                manipulation.track_navigation(state)
+                state['manipulation']={k:v for k,v in manipulation.state.items() if k!='image'};state['manipulation_locked']=manipulation.locked;state['arm_scan_active']=arm.initial is not None;state['rgbd']=observer.health();state['search_mode']=search_mode['enabled']
                 state['pose']=pose();state['scan_age_seconds']=round(now-last_scan[0],2) if last_scan[0] else None;state['odom_age_seconds']=round(now-last_odom[0],2) if last_odom[0] else None;state['planner_available']=planner.server_is_ready() and lifecycle['planner_server'];state['navigator_available']=navigator.server_is_ready() and follower.server_is_ready() and lifecycle['bt_navigator'] and lifecycle['controller_server'] and (not native or native_client.service_is_ready());state['lifecycle']=dict(lifecycle);state['navigation_pending']=nav_pending[0];state['cancel_pending']=cancel_pending[0];state['preview_age_seconds']=round(now-state['preview']['created'],2) if state['preview'] else None
                 if state['status'] in ('STARTING_MAPPING','MAP_START_FAILED') and state['pose'] and state['map'] and state['planner_available'] and (not native or state['navigator_available']):state.update(status='MAP_READY',reason=None)
                 elif state['status']=='STARTING_MAPPING' and now-mapping_started[0]>(60 if native else 30):
@@ -446,6 +497,10 @@ def main():
                 if dead:state['reason']='A managed navigation process exited; reconnect after checking the stack';state['status']='STACK_ERROR'
                 emit(state=state);last_output[0]=now
     finally:
+        manipulation.close()
+        if arm.initial is not None:
+            try:arm.hold()
+            except Exception:pass
         if state['active'] or nav_pending[0] or active_handle[0]:
             cancel('Navigation connection closed')
             deadline=time.monotonic()+2

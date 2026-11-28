@@ -1,0 +1,12 @@
+const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
+const elements=new Map();const el=id=>{if(!elements.has(id))elements.set(id,{hidden:false,disabled:false,style:{},after(){},scrollIntoView(){}});return elements.get(id);};
+const calls=[];const context={document:{createElement:()=>({style:{},scrollIntoView(){}}),getElementById:el,body:{classList:{contains:()=>true}}},window:{RobotChatBridge:{say(){}},RobotSearchUI:{isActive:()=>false}},setInterval(){},fetch:async(url,options)=>{calls.push({url,body:options?.body?JSON.parse(options.body):undefined});return {ok:true,json:async()=>url.endsWith('/state')?{}:{status:'PICK_PREVIEW',token:'preview-1',target_arm_m:[.25,0,.02]}};}};
+let originalRuns=0;el('searchRun').onclick=()=>{originalRuns++};
+vm.runInNewContext(fs.readFileSync('robot_control/manipulation_ui.js','utf8'),context);
+(async()=>{const ui=context.window.RobotManipulationUI;
+ await ui.prepare('Pick up the red cube');assert.equal(calls.at(-1).body.action,'preview');assert.equal(calls.filter(c=>c.body?.action==='approach').length,0);
+ await assert.rejects(ui.prepare('Place the red cube on the table'),/not supported/);
+ el('searchClearance').checked=true;await el('searchRun').onclick();assert.equal(calls.at(-1).body.action,'approach');assert.equal(calls.at(-1).body.token,'preview-1');
+ assert.equal(ui.ownsMission(),true);assert.ok(el('searchTree').textContent);assert.equal(elements.has('pickTree'),false);ui.releaseMission();await el('searchRun').onclick();assert.equal(originalRuns,1);
+ console.log('Chat only previews; unsupported place targets rejected; button confirms exact stage');
+})().catch(e=>{console.error(e);process.exitCode=1});

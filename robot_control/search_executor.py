@@ -28,6 +28,15 @@ class SearchExecutor:
             if not evidence.get('verified') or not evidence.get('point') or not target_in_region(evidence['point'],self.obstacle,self.anchor):
                 self.event('TARGET_REJECTED',reason='Fresh target evidence did not match the initial behind-region');return False
             self.evidence=evidence
+        elif name=='SCAN_CAMERA_ARM':
+            if not self.arrival_verified:raise SearchStopped('Camera arm scan requires verified arrival')
+            if not hasattr(self.adapter,'scan_camera_arm'):
+                self.event('ARM_SCAN_UNAVAILABLE',reason='Adapter does not support camera arm scan');return False
+            def accept(evidence):
+                return bool(evidence and evidence.get('verified') and evidence.get('point') and target_in_region(evidence['point'],self.obstacle,self.anchor))
+            evidence=self.adapter.scan_camera_arm(accept)
+            if not accept(evidence):return False
+            self.evidence=evidence
         elif name=='SELECT_VIEWPOINT':
             self.arrival_verified=False
             if not self.select_viewpoint():return False

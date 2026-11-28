@@ -102,8 +102,27 @@ class RGBDSearchObserver:
         points_public=np.unique(np.round(in_map[obstacle,:2]/.025).astype(int),axis=0)*.025
         identifier=uuid.uuid4().hex;ok,jpeg=cv2.imencode('.jpg',image,[cv2.IMWRITE_JPEG_QUALITY,82])
         if not ok:raise ValueError('Could not encode robot camera observation')
-        now=time.monotonic();self.snapshots={identifier:{'time':now,'image':image,'uv':uv,'map':in_map,'base':in_base,'depth':in_rgb[:,2],'pose':dict(pose),'stamp':stamp(rgb),'map_id':map_id}}
+        now=time.monotonic();self.snapshots={identifier:{'time':now,'image':image,'uv':uv,'map':in_map,'base':in_base,'depth':in_rgb[:,2],'camera':in_rgb,'pose':dict(pose),'stamp':stamp(rgb),'map_id':map_id}}
         return {'id':identifier,'jpeg':base64.b64encode(jpeg).decode(),'pose':pose,'map_id':map_id,'image_stamp':stamp(rgb),'rgb_depth_delta_seconds':delta,'width':w,'height':h,'obstacle_points':points_public.tolist(),'projection':'CALIBRATED_INTRINSICS_AND_TIMESTAMPED_TF'}
+    def inventory(self,identifier,objects,pose):
+        frozen=self.snapshots.get(identifier)
+        if not frozen or time.monotonic()-frozen['time']>25:raise ValueError('Inventory observation expired')
+        if math.hypot(pose['x']-frozen['pose']['x'],pose['y']-frozen['pose']['y'])>.05 or abs(math.atan2(math.sin(pose['yaw']-frozen['pose']['yaw']),math.cos(pose['yaw']-frozen['pose']['yaw'])))>.1:raise ValueError('Map pose shifted during capture; retry inventory')
+        records=[];h,w=frozen['image'].shape[:2];uv=frozen['uv']
+        for o in objects:
+            r={**o,'observation_id':identifier,'image_stamp':frozen['stamp'],'frame':'map','localized':False}
+            x0,y0,x1,y1=o['bbox'];dx=(x1-x0)*.2;dy=(y1-y0)*.2
+            mask=(uv[:,0]>=(x0+dx)*w)&(uv[:,0]<=(x1-dx)*w)&(uv[:,1]>=(y0+dy)*h)&(uv[:,1]<=(y1-dy)*h)
+            points=frozen['map'][mask];depth=frozen['depth'][mask]
+            if o['confidence']<.8:r['reason']='Low visual confidence'
+            elif len(points)<20:r['reason']='Insufficient depth in object interior'
+            elif np.percentile(depth,90)-np.percentile(depth,10)>.25:r['reason']='Ambiguous object/background depth'
+            else:
+                near=points[np.abs(depth-np.median(depth))<.08]
+                if len(near)>=20:r.update(localized=True,point=np.median(near,axis=0).tolist(),method='VLM_BOX_INTERIOR_RGBD_SURFACE_ESTIMATE',measured_points=len(near))
+                else:r['reason']='Inconsistent object depth'
+            records.append(r)
+        return records
     def ground(self,identifier,bbox,pose,obstacle,anchor):
         frozen=self.snapshots.get(identifier)
         if not frozen or time.monotonic()-frozen['time']>25:raise ValueError('Visual observation expired; capture a new observation')

@@ -23,8 +23,9 @@ def prepare_native_stack(folder,cfg,yaml):
     params['velocity_smoother']['ros__parameters'].update(max_velocity=[cfg['max_linear_speed_m_s'],0.,cfg['max_angular_speed_rad_s']],min_velocity=[0.,0.,-cfg['max_angular_speed_rad_s']])
     # Replan paths to the current target, but return controller failure to the
     # mission agent instead of hiding it inside Nav2 spin/backup retry cycles.
-    xml='<root main_tree_to_execute="MainTree"><BehaviorTree ID="MainTree"><PipelineSequence><RateController hz="1.0"><ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/></RateController><FollowPath path="{path}" controller_id="FollowPath"/></PipelineSequence></BehaviorTree></root>'
+    xml='<root main_tree_to_execute="MainTree"><BehaviorTree ID="MainTree"><PipelineSequence><RateController hz="1.0"><ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/></RateController><FollowPath path="{path}" controller_id="FollowPath" goal_checker_id="goal_checker"/></PipelineSequence></BehaviorTree></root>'
     (root/'navigate.xml').write_text(xml)
+    (root/'pickup.xml').write_text(xml.replace('controller_id="FollowPath" goal_checker_id="goal_checker"','controller_id="PickupFollowPath" goal_checker_id="PickupGoalChecker"'))
     params['bt_navigator']['ros__parameters']['default_nav_to_pose_bt_xml']=str(root/'navigate.xml')
     (root/'params.yaml').write_text(yaml.safe_dump(params))
     ctrl=yaml.safe_load((source/'config/nav2_controller_teb.yaml').read_text());c=ctrl['controller_server']['ros__parameters'];p=c['FollowPath']
@@ -32,6 +33,13 @@ def prepare_native_stack(folder,cfg,yaml):
     p['footprint_model']={'type':'circular','radius':max(math.hypot(*point) for point in cfg['footprint'])+.001}
     c['goal_checker'].update(xy_goal_tolerance=cfg.get('position_tolerance_m',.05),yaw_goal_tolerance=math.radians(cfg.get('heading_tolerance_deg',5)))
     c['progress_checker'].update(required_movement_radius=.05,movement_time_allowance=15.)
+    import copy
+    c['goal_checker_plugins']=['goal_checker','PickupGoalChecker']
+    c['PickupGoalChecker']={**c['goal_checker'],'xy_goal_tolerance':.02,'yaw_goal_tolerance':math.radians(8)}
+    c['controller_plugins']=['FollowPath','PickupFollowPath']
+    c['controller_plugin_types']=[p['plugin'],p['plugin']]
+    c['PickupFollowPath']=copy.deepcopy(p)
+    c['PickupFollowPath'].update(max_vel_x=.04,xy_goal_tolerance=.02,yaw_goal_tolerance=math.radians(8))
     (root/'controller.yaml').write_text(yaml.safe_dump(ctrl))
     base=(source/'launch/include/navigation_base.launch.py').read_text()
     base=base.replace("os.path.join(navigation_package_path, 'config/nav2_controller_teb.yaml')",repr(str(root/'controller.yaml')))

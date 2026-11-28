@@ -121,7 +121,7 @@ def tree_description():
         {'id':'reach_viewpoint','type':'Fallback','children':[
           visit(),*[{'id':'recover_and_reselect_'+str(i),'type':'Sequence','children':[
             action('scan_relocalize_'+str(i),'SCAN_RELOCALIZE',parameters={'heading_offsets_degrees':[45,0,-45,0],'reference':'heading at recovery start','translation':'disabled','max_consecutive_recoveries':3,'reset':'verified arrival at a selected viewpoint','completion':'fresh map update and stable localization; never assume recovery'}),visit('_after_scan_'+str(i))]} for i in range(1,4)]]},
-        action('observe_again','OBSERVE_RGBD'),action('verify_again','VERIFY_TARGET')]},
+        action('observe_again','OBSERVE_RGBD'),{'id':'find_from_viewpoint','type':'Fallback','children':[action('verify_again','VERIFY_TARGET'),action('arm_scan','SCAN_CAMERA_ARM',parameters={'offsets_degrees':[[0,20],[30,20],[-30,20]],'positive_pan':'left','capture':'after measured settling at every pose','finish':'restore measured initial pose before navigation'})]}]},
       action('stop','STOP_AND_VERIFY_STATIONARY'),action('report','REPORT_WITH_EVIDENCE')],
       'on_failure':action('safe_stop','STOP_AND_REQUEST_HELP')}
 

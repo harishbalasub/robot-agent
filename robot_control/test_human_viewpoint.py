@@ -30,3 +30,21 @@ class HumanViewpoint(unittest.TestCase):
   scene.plan=plan;events=[];result=SearchExecutor(SPEC,scene,events.append).run()
   self.assertEqual(result['status'],'SUCCEEDED');self.assertEqual(len(scene.moves),1);self.assertEqual(scene.moves[0]['yaw'],1.3);self.assertIn('HUMAN_VIEWPOINT_REJECTED',[e['type'] for e in events]);self.assertNotIn('RELOCALIZATION_SCAN_STARTED',[e['type'] for e in events])
 if __name__=='__main__':unittest.main()
+
+class SuggestedViewpoint(unittest.TestCase):
+ def test_suggestion_is_right_beyond_obstacle_and_never_navigates(self):
+  from robot_control.search_gateway import SearchAdapter
+  from unittest.mock import Mock
+  owner=SimpleNamespace(navigation=Mock(),executor=SimpleNamespace(visited_goals=[],failed_goals=[]),job={'spec':{**SPEC,'preferred_side':'RIGHT'}},request_viewpoint=Mock(return_value={'x':.8,'y':-.7,'yaw':1.2}))
+  a=SearchAdapter(owner);a.check_safety=Mock();a.plan=Mock(return_value={'path':[[0,0],[1.4,-.85]]})
+  chosen=a.select_viewpoint({'pose':{'x':0,'y':0,'yaw':0}},{'bounds':[.8,1.,-.2,.2]},{'x':0,'y':0,'yaw':0})
+  suggestion=owner.request_viewpoint.call_args.args[1]
+  self.assertGreater(suggestion['goal']['x'],1.);self.assertLess(suggestion['goal']['y'],-.2);self.assertGreater(suggestion['goal']['yaw'],0)
+  self.assertEqual(chosen,{'x':.8,'y':-.7,'yaw':1.2});owner.navigation.call.assert_not_called()
+ def test_unreachable_suggestions_leave_manual_choice(self):
+  from robot_control.search_gateway import SearchAdapter
+  from unittest.mock import Mock
+  owner=SimpleNamespace(navigation=Mock(),executor=None,job={'spec':SPEC},request_viewpoint=Mock())
+  a=SearchAdapter(owner);a.check_safety=Mock();a.plan=Mock(side_effect=ValueError('No safe path'))
+  a.select_viewpoint({'pose':{'x':0,'y':0,'yaw':0}},{'bounds':[.8,1.,-.2,.2]},{'x':0,'y':0,'yaw':0})
+  self.assertIsNone(owner.request_viewpoint.call_args.args[1])

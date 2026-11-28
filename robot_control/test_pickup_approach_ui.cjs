@@ -1,0 +1,12 @@
+const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
+const els=new Map(),el=id=>{if(!els.has(id))els.set(id,{style:{},after(){},scrollIntoView(){}});return els.get(id)};
+const calls=[],timers=[];let selected=null,phase='BASE_APPROACH_REVIEW';const goal={x:.1,y:0,yaw:0};
+const bridge={say(){},selectGoal(g){selected={...g}},getSelectedGoal(){return selected},async previewGoal(g){calls.push({action:'route_preview'});return{preview:{token:'route',goal:g}}}};
+const ctx={document:{createElement:()=>({style:{},scrollIntoView(){}}),getElementById:el,body:{classList:{contains:()=>true}}},window:{RobotChatBridge:bridge,RobotSearchUI:{isActive:()=>false}},setInterval(fn,ms){timers.push({fn,ms})},fetch:async(url,opt)=>{const b=opt?.body?JSON.parse(opt.body):null;calls.push({url,...b});return{ok:true,json:async()=>{if(url.endsWith('/state'))return {manipulation:{status:phase,token:'p'}};if(url.endsWith('/pickup_navigate')){phase='BASE_NAVIGATING';return{action_id:'a'}};if(b.action==='preview')return phase==='BASE_ARRIVED'?{status:'PICK_PREVIEW',token:'g'}:{status:'BASE_APPROACH_REVIEW',token:'p',suggested_goal:goal};return{};}}}};
+vm.runInNewContext(fs.readFileSync('robot_control/manipulation_ui.js','utf8'),ctx);
+(async()=>{await ctx.window.RobotManipulationUI.prepare('Pick up the red cube in front of you');assert.equal(calls.filter(c=>c.url?.endsWith('/pickup_navigate')).length,0);
+selected={x:.12,y:.05,yaw:.4};el('searchClearance').checked=true;await el('searchRun').onclick();assert.deepEqual(selected,{x:.12,y:.05,yaw:.4});assert.equal(calls.filter(c=>c.url?.endsWith('/pickup_navigate')).length,1);
+const refresh=timers.find(t=>t.ms===1000).fn;let count=calls.filter(c=>c.action==='preview').length;await refresh();assert.equal(calls.filter(c=>c.action==='preview').length,count);
+phase='REPOSITION_REQUIRED';await refresh();assert.equal(el('searchClearance').checked,false);assert.equal(calls.filter(c=>c.url?.endsWith('/pickup_navigate')).length,1);
+count=calls.filter(c=>c.action==='preview').length;phase='BASE_ARRIVED';await refresh();assert.equal(calls.filter(c=>c.action==='preview').length,count+1);assert.equal(calls.filter(c=>c.action==='approach').length,0);
+console.log('Pickup requires reviewed route; reobserves only after arrival; never starts arm automatically');})().catch(e=>{console.error(e);process.exitCode=1});

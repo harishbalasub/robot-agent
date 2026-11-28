@@ -6,6 +6,7 @@
 <title>Drone Agent — ROS 2 / Gazebo Edition</title>
 <style>
 [hidden]{display:none!important}
+.mission-actions{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}.mission-actions .btn{min-width:110px}#missionTools{margin:14px 0}#missionTools summary{cursor:pointer;color:#637083}
 :root{--bg:#eef3f8;--panel:#fff;--ink:#172033;--muted:#637083;--line:#d7e0ea;--blue:#316bd6;--blue2:#eaf2ff;--green:#17805b;--green2:#e8f8f1;--amber:#a66b00;--amber2:#fff6dd;--red:#b93a44;--red2:#fff0f1;--shadow:0 8px 24px rgba(27,45,72,.08)}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
 header{background:linear-gradient(105deg,#173b75,#315fc2);color:white;padding:18px 24px}header h1{margin:0 0 3px;font-size:22px}header p{margin:0;opacity:.88}
@@ -1035,7 +1036,8 @@ updateMode();updatePanels();refreshObservation("initialization");log("Chat-first
 <script src="robot_control/visual_mission.js?v=20261122-visual1"></script>
 <script src="robot_control/route_readiness.js?v=route-controls-v3"></script>
 <script src="robot_control/camera_check.js?v=1"></script>
-<script src="robot_control/navigation_ui.js?v=camera-check-v1"></script>
-<script src="robot_control/search_ui.js?v=human-viewpoint-v6"></script>
+<script src="robot_control/navigation_ui.js?v=single-chat-clearance-v2"></script>
+<script src="robot_control/search_ui.js?v=clean-v7"></script>
+<script src="robot_control/manipulation_ui.js?v=selected-route-v8"></script>
 </body>
 </html>

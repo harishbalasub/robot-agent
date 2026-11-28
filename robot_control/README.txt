@@ -829,3 +829,108 @@ The fix updates the launch-time rewrite in our temporary launch copy, without
 editing vendor files, extending transform history, or altering mission recovery.
 Startup refuses an unknown override pattern rather than silently using a
 different navigation tree. Evidence: session_logs/plan_timestamp_diagnosis_20261126.
+
+Camera arm search scan (2026-11-28)
+After arriving at a confirmed viewpoint, the search first checks its current
+camera view. If no target is verified, the visible SCAN_CAMERA_ARM fallback
+checks up 20 degrees at center, left 30 degrees, then right 30 degrees from
+center. The base remains stopped. The original measured arm pose is restored
+before subsequent navigation. Each view runs the same VLM + two-frame RGB-D
+verification, including the original behind-obstacle region constraint.
+
+The onboard driver reads actual bus-servo feedback for all five arm joints,
+checks published joint states against it, derives the upward wrist direction
+from camera TF, and bounds all planned pulses before any movement. Only joints
+1 and 4 are commanded; the shoulder, elbow, roll and gripper are unchanged.
+A capture must be newer than measured settling. Cancel holds the last arm pose;
+it does not initiate a return sweep. Navigation remains blocked while a scan
+pose is outstanding. After inspecting clearance, use Restore camera arm to
+return to the remembered initial pose. Do not disconnect/restart an interrupted
+scan and assume that the physical arm has been restored.
+
+Restart the gateway, reconnect navigation, refresh the page, and generate a new
+search tree to load this contract. Existing prepared trees must be regenerated.
+The Run clearance confirmation now explicitly includes the camera-arm sweep.
+Read-only robot preflight passed; the physical sweep has not been exercised.
+
+Camera-arm skill library and resilient recognition
+-------------------------------------------------
+The robot skill library is robot_control/skill_library.json, published by
+/api/robot/search/contract and displayed under Robot skill library in the UI.
+SCAN_CAMERA_ARM inventory mode completes center/up, left/up, right/up captures
+and restores the measured initial arm pose. Search mode may stop early once
+the target is verified. Invalid individual object claims are rejected without
+losing valid siblings. Provider errors/timeouts are logged per capture and do
+not cancel remaining views; incomplete recognition is not verified absence.
+Motion, feedback, cancellation and connection errors retain stop behavior.
+
+Supervised PICK_OBJECT / PLACE_OBJECT (2026-11-28)
+------------------------------------------------
+Chat "Pick up the red cube" prepares a read-only preview. The Pick and place
+panel explicitly confirms open/approach, close/lift, and visual retention.
+"Place the object back" previews a return to the original grasp pose only;
+confirm lowering, support before release, visual placement, and arm restoration.
+No autonomous base positioning or arbitrary destination surfaces are supported.
+
+manipulation.py runs inside the existing onboard navigation worker. It uses a
+single red connected component, calibrated RGB/depth projection, measured-joint
+FK and the vendor hand-eye matrix. Unlike the old trial script, it does not add
+the experimental 45 mm depth correction to already registered point-cloud depth.
+That changed sensing path requires a supervised physical trial; it is not yet
+claimed to have reproduced the previous successful grasp. The preview exposes
+target coordinates and the image. IK feasibility is not collision checking.
+
+Each phase is token-bound; approach reobserves the cube, previews expire in
+30 seconds, unchanged base pose is required, arm motion uses measured feedback,
+and browser heartbeat loss or cancellation stops further phases. The gripper
+is not automatically opened on faults. The source pose remains reserved until
+placement and explicit arm restoration. A persistent robot /tmp lock prevents
+fresh pickup/navigation after reconnect during an incomplete manipulation;
+operator inspection/recovery is required, never blind replay of saved poses.
+No arm or base motion is executed by deployment or tests.
+
+Conditional pickup approach (2026-11-28)
+--------------------------------------
+"Pick up the red cube in front of you" now exposes a bounded pickup tree.
+Reachable targets skip base navigation. A centered, height-compatible target
+just beyond reach proposes up to 20 cm forward toward a 26 cm arm-frame
+standoff. User can edit the orange target/heading, preview again, and explicitly
+confirm route and clearance. Changes beyond 20 cm forward / 3 cm sideways /
+8 degrees are rejected by this pickup-only contract. No arbitrary exploration.
+Existing Nav2 preview, native navigation and 15 cm / 8 degree arrival tolerances
+are reused without modifying controller settings. Thus very short moves may
+finish before grasp range is reached. Only correlated ARRIVED triggers a fresh
+RGB-D/IK preview; if still out of reach, pickup asks for a new review and never
+moves the arm on the old target. No automatic repeated approaches.
+The pickup tree is a local, bounded skill contract; no LLM invents coordinates.
+Previous navigation/search/camera/speech/place behavior is retained. Files from
+before this extension are in backups/20261128_before_pickup_approach/.
+
+Pickup precision and shared mission UI (2026-11-28)
+-------------------------------------------------
+A real approved 7.2 cm pickup approach completed immediately because it fell
+inside the normal 15 cm arrival tolerance. Pickup now explicitly uses its own
+Nav2 XML, PickupFollowPath (TEB, 4 cm/s) and PickupGoalChecker (2 cm / 8 deg).
+The normal FollowPath, goal_checker and native set_pose path retain existing
+settings. Both use the same map, obstacle avoidance and velocity relay. Pickup
+sends a correlated NavigateToPose action with its explicit tree, checks measured
+arrival within 2.5 cm, then reobserves before any arm action. No global dynamic
+parameter changes and no open-loop drive workaround.
+
+There is no separate pick/place panel. The shared mission specification, tree,
+route preview, evidence, Prepare again, Run/Continue, Stop and Save controls
+show the active mission. Pickup owns the panel until another mission is selected;
+search rendering cannot overwrite its tree. Search handlers are restored when
+switching back. No new pickup buttons are added to the page.
+
+Automatic pre-close alignment (2026-11-28)
+----------------------------------------
+The shared pickup flow no longer asks a human to confirm the cube is between
+the fingers. After approved approach, measured arm joints and a newer RGB-D
+observation must agree with the planned target within 15 mm before automatic
+close/lift. Missing/occluded target or tracking failure stops further movement.
+This is visual alignment evidence, not a finger-contact sensor. Post-lift human
+retention confirmation remains. Tests cover stale frames, target displacement,
+and preventing closure after failed verification; physical validation is pending.
+The earlier Codex pickup used external-camera inspection and different depth
+handling; its success does not establish this new onboard check's reliability.

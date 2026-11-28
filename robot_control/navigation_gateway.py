@@ -15,7 +15,7 @@ class NavigationManager:
                 map_file=ROOT/self.config['native_map_file']
                 runtime_config['native_map_bundle']={'yaml':map_file.read_text(),'image':base64.b64encode(map_file.with_suffix('.pgm').read_bytes()).decode()}
             cfg=base64.b64encode(json.dumps(runtime_config).encode()).decode();contract=base64.b64encode((ROOT/'navigation_contract.py').read_bytes()).decode()
-            modules=base64.b64encode(json.dumps({n:(ROOT/(n+'.py')).read_text() for n in ['rgbd_search_observer','search_geometry','native_stack']}).encode()).decode()
+            modules=base64.b64encode(json.dumps({n:(ROOT/(n+'.py')).read_text() for n in ['rgbd_search_observer','search_geometry','native_stack','arm_scan','pickup_plan','manipulation']}).encode()).decode()
             bootstrap="import sys,json; payload=json.loads(sys.stdin.readline()); sys.argv=['navigation_worker','--config',payload['config'],'--contract',payload['contract'],'--modules',payload['modules']]; exec(compile(payload['worker'],'navigation_worker.py','exec'),{'__name__':'__main__'})"
             command='source '+shlex.quote(self.config['ros_setup'])+' && source '+shlex.quote(self.config['workspace_setup'])+' && exec python3 -u -c '+shlex.quote(bootstrap)
             self.snapshot={'status':'CONNECTING'};self.png=None;self.updated=0;self.events=[]
@@ -54,7 +54,7 @@ class NavigationManager:
             self.pending[identifier]=(event,result);process=self.process
         try:
             with self.write_lock:process.stdin.write((json.dumps({'id':identifier,'command':command,**request})+'\n').encode());process.stdin.flush()
-            if not event.wait(25 if command=='preview' else 10):raise ValueError('Robot request timed out; reconnect if the connection is unavailable')
+            if not event.wait(40 if command in ('manipulation','pickup_navigate') else 25 if command=='preview' else 10):raise ValueError('Robot request timed out; reconnect if the connection is unavailable')
             if result.get('error'):raise ValueError(result['error'])
             return result.get('result',{})
         finally:
@@ -68,9 +68,12 @@ class NavigationManager:
             except subprocess.TimeoutExpired:process.terminate()
 
 def validate(command,request):
-    expected={'connect':set(),'disconnect':set(),'start_mapping':set(),'footprint_profile':{'profile','arm_pose_confirmed'},'preview':{'goal'},'navigate':{'preview_token','ready_confirmed'},'cancel':set(),'heartbeat':set(),'initial_pose':{'goal'}}
+    expected={'pickup_navigate':{'token','preview_token','ready_confirmed'},'manipulation':{'action','token','confirmed'},'arm_scan_restore':set(),'connect':set(),'disconnect':set(),'start_mapping':set(),'footprint_profile':{'profile','arm_pose_confirmed'},'preview':{'goal'},'navigate':{'preview_token','ready_confirmed'},'cancel':set(),'heartbeat':set(),'initial_pose':{'goal'}}
     if command not in expected:raise KeyError('Unknown navigation endpoint')
     if not isinstance(request,dict) or set(request)!=expected[command]:raise ValueError('Unexpected navigation parameters')
+    if command=='pickup_navigate' and (not isinstance(request['token'],str) or not isinstance(request['preview_token'],str) or request['ready_confirmed'] is not True):raise ValueError('Confirm the current pickup route')
+    if command=='manipulation':
+        if request['action'] not in ('preview','approach','close_lift','confirm_held','place_preview','lower','release','confirm_placed','restore') or not isinstance(request['token'],str) or request['confirmed'] is not True:raise ValueError('Invalid or unconfirmed manipulation action')
     if 'goal' in request:request={'goal':goal(request['goal'])}
     if command=='footprint_profile' and (request['profile'] not in ('COMPACT_FOLDED','EXTENDED') or request['arm_pose_confirmed'] is not True):raise ValueError('Choose a supported footprint and confirm the physical arm pose')
     if command=='navigate' and (request['ready_confirmed'] is not True or not isinstance(request['preview_token'],str) or len(request['preview_token'])!=32):raise ValueError('A current preview and readiness confirmation are required')
