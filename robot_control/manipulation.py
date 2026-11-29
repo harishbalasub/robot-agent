@@ -51,7 +51,7 @@ class Manipulation:
         if len(candidates)!=1:raise ValueError('Need exactly one clearly visible red object; move other red objects out of view')
         pixels=np.floor(f['uv']).astype(int);mask=labels[pixels[:,1],pixels[:,0]]==candidates[0]
         uv=f['uv'][mask];depth=f['depth'][mask]
-        if len(depth)<20:raise ValueError('Insufficient registered depth on the red object')
+        if len(depth)<20:raise ValueError('Red cube is visible, but the depth camera returned '+str(len(depth))+' usable depth points on it (20 required). No further arm movement will be commanded. Move the cube slightly farther from the camera and prepare again; do not run a grasp using the previous coordinates.')
         keep=np.abs(depth-np.median(depth))<.02;uv=uv[keep];depth=depth[keep]
         if len(depth)<20:raise ValueError('Red object depth is inconsistent')
         camera=f['camera'][mask][keep]
@@ -65,7 +65,7 @@ class Manipulation:
         hand=np.array([[0,0,1,-.101],[-1,0,0,0],[0,-1,0,.037],[0,0,0,1]])
         target=(endpoint@hand@np.r_[np.median(camera,axis=0),1])[:3]
         return target,actual,scene
-    def preview(self):
+    def preview(self,grasp_offset_z=0.):
         from kinematics_msgs.srv import SetRobotPose
         from kinematics.kinematics_control import set_pose_target
         if self.locked or self.state.get('status')=='BASE_NAVIGATING':raise ValueError('Finish or stop the current pickup operation before another preview')
@@ -80,12 +80,12 @@ class Manipulation:
             self.expected=actual
             self.state.update(status='BASE_APPROACH_REVIEW',token=uuid.uuid4().hex,target_arm_m=target.tolist(),suggested_goal=suggestion,image=scene['jpeg'],note='Review the orange map target and route. Confirm before base movement; fresh RGB-D and grasp validation follow arrival.')
             return self.state
-        for name,dz in [('above',.08),('grasp',0),('lift',.10)]:
+        for name,dz in [('above',.08),('grasp',grasp_offset_z),('lift',.10)]:
             point=target.copy();point[2]+=dz
             sol=self.call(SetRobotPose,'/kinematics/set_pose_target',set_pose_target(point,80,[-180,180],1))
             poses[name]=checked_pulses(list(sol.pulse))
-        self.plan={'target':target.tolist(),'poses':poses,'initial':actual,'base':dict(scene['pose']),'created':time.monotonic()};self.expected=actual
-        self.state={'behavior_tree':TREE,'approach_branch':'COMPLETED' if returning else 'SKIPPED_ALREADY_IN_REACH','status':'PICK_PREVIEW','token':uuid.uuid4().hex,'target_arm_m':target.tolist(),'poses':poses,'expires_seconds':30,'note':'Red-color + registered RGB-D candidate; confirm it is the cube. IK is not collision checking. Check the entire arm path. No base motion.','image':scene['jpeg']}
+        self.plan={'target':target.tolist(),'poses':poses,'grasp_offset_z_m':grasp_offset_z,'initial':actual,'base':dict(scene['pose']),'created':time.monotonic()};self.expected=actual
+        self.state={'behavior_tree':TREE,'approach_branch':'COMPLETED' if returning else 'SKIPPED_ALREADY_IN_REACH','status':'PICK_PREVIEW','token':uuid.uuid4().hex,'target_arm_m':target.tolist(),'poses':poses,'grasp_offset_z_m':grasp_offset_z,'expires_seconds':30,'note':'Red-color + registered RGB-D candidate; confirm it is the cube. IK is not collision checking. Check the entire arm path. No base motion.','image':scene['jpeg']}
         return self.state
     def authorize_navigation(self,token,goal):
         if self.state.get('status')!='BASE_APPROACH_REVIEW' or token!=self.state.get('token'):raise ValueError('Current pickup approach must be reviewed')
@@ -102,12 +102,17 @@ class Manipulation:
         elif status in ('CANCELLED','NAVIGATION_FAILED','DISCONNECTED','ERROR'):self.state.update(status='REPOSITION_REQUIRED',error=navigation.get('reason') or 'Pickup navigation did not arrive')
     def verify(self):
         actual=self.arm.read()
-        if self.expected and any(abs(actual[i]-self.expected[i])>20 for i in actual):raise ValueError('Arm position differs from expected; no further motion')
+        if self.expected and any(abs(actual[i]-self.expected[i])>20 for i in actual):
+            errors={i:{'expected':self.expected[i],'actual':actual[i]} for i in actual if abs(actual[i]-self.expected[i])>20}
+            self.state['joint_tracking_error']=errors
+            raise ValueError('Arm did not reach the commanded position: '+json.dumps(errors)+'; no further motion')
         return actual
     def move(self,positions,duration=5,verify=True):
         import rclpy
         from servo_controller.bus_servo_control import set_servo_position
-        self.guard();require_base(self.plan['base'],self.pose());self.verify()
+        self.guard()
+        if self.state.get('status')!='RETURNING_TO_INIT':require_base(self.plan['base'],self.pose())
+        self.verify()
         if not self.arm.publisher.get_subscription_count():raise ValueError('No servo controller subscriber')
         set_servo_position(self.arm.publisher,duration,tuple(positions.items()))
         end=time.monotonic()+duration+.4
@@ -121,9 +126,45 @@ class Manipulation:
                 req=GetBusServoState.Request();cmd=GetBusServoCmd();cmd.id=10;cmd.get_position=1;req.cmd.append(cmd)
                 feedback=self.call(GetBusServoState,'/ros_robot_controller/bus_servo/get_state',req)
                 if not feedback.success or len(feedback.state)!=1 or len(feedback.state[0].position)!=1 or abs(feedback.state[0].position[0]-positions[10])>20:raise ValueError('Gripper opening did not reach measured position')
+    def lock_target_at_init(self):
+        """Lock distinct, consistent RGB-D frames before the camera leaves init."""
+        import rclpy
+        initial={1:500,2:725,3:50,4:150,5:500}
+        actual=self.arm.read()
+        if any(abs(actual[i]-initial[i])>20 for i in initial):
+            raise ValueError('Locked pickup must start with the arm at init')
+        samples=[];stamps=[];deadline=time.monotonic()+10
+        while len(samples)<3 and time.monotonic()<deadline:
+            self.guard();require_base(self.plan['base'],self.pose());self.verify()
+            try:target,_,scene=self.target()
+            except ValueError as error:
+                if 'synchronized RGB' not in str(error):raise
+                rclpy.spin_once(self.node,timeout_sec=.1)
+                continue
+            stamp=scene.get('image_stamp',0)
+            if stamp>0 and (not stamps or stamp>stamps[-1]):
+                if not in_reach(target) or math.dist(target,self.plan['target'])>.01:
+                    raise ValueError('Cube position changed; prepare a fresh pickup')
+                if samples and math.dist(target,samples[0])>.005:
+                    raise ValueError('Cube measurements are not stable enough to lock')
+                samples.append(list(target));stamps.append(stamp)
+            rclpy.spin_once(self.node,timeout_sec=.1)
+        if len(samples)!=3:raise ValueError('Need three distinct RGB-D frames to lock cube')
+        self.plan['target_lock']={'method':'INIT_RGBD_LOCK_AND_JOINT_FEEDBACK','samples':samples,
+            'image_stamps':stamps,'created':time.monotonic(),'target_arm_m':self.plan['target']}
+        self.state['target_lock']=dict(self.plan['target_lock'])
+        self.state['behavior_tree']=TREE.replace('  OPEN_AND_APPROACH','  LOCK_TARGET_AT_INIT (three consistent RGB-D frames)\n  OPEN_AND_APPROACH').replace('VERIFY_GRASP_ALIGNMENT (fresh RGB-D + measured arm pose; stop if unverified)','VERIFY_LOCK_AND_ARM_POSE (stationary base; bounded lock age; measured joints)')
+
     def verify_grasp_alignment(self,previous_stamp):
         """Visual alignment evidence, not a claim of finger contact or grasp success."""
         self.verify()
+        if self.plan.get('target_lock'):
+            self.guard();require_base(self.plan['base'],self.pose())
+            if time.monotonic()-self.plan['target_lock']['created']>30:
+                raise ValueError('Locked target expired before closure')
+            evidence={**self.plan['target_lock'],'verified':True,'object_alignment_observed_at_grasp':False}
+            self.state['grasp_alignment']=evidence
+            return evidence
         target,_,scene=self.target()
         if scene.get('image_stamp',0)<=previous_stamp:
             raise ValueError('Automatic grasp check needs a new RGB-D frame after arm approach')
@@ -136,10 +177,124 @@ class Manipulation:
             raise ValueError('Automatic grasp alignment failed: cube moved away from the planned grasp point')
         return evidence
 
+    def return_to_init(self):
+        from kinematics.forward_kinematics import ForwardKinematics
+        from kinematics.transform import pulse2angle
+        from ros_robot_controller_msgs.srv import GetBusServoState
+        from ros_robot_controller_msgs.msg import GetBusServoCmd
+        self.guard()
+        actual=self.arm.read()
+        req=GetBusServoState.Request();cmd=GetBusServoCmd();cmd.id=10;cmd.get_position=1;req.cmd.append(cmd)
+        feedback=self.call(GetBusServoState,'/ros_robot_controller/bus_servo/get_state',req)
+        if not feedback.success or len(feedback.state)!=1 or len(feedback.state[0].position)!=1 or abs(feedback.state[0].position[0]-150)>20:
+            raise ValueError('Return to init requires an already open, empty gripper; no automatic release is performed')
+        initial=[500,725,50,150,500]
+        p=[actual[i] for i in range(1,6)]
+        fk=ForwardKinematics(debug=False)
+        waypoints=[] if max(abs(a-b) for a,b in zip(p,initial))<=20 else [
+            [p[0],max(p[1],350),p[2],p[3],p[4]],
+            [p[0],max(p[1],500),p[2],p[3],p[4]],
+            [p[0],max(p[1],500),318,150,p[4]],
+            [500,max(p[1],650),318,150,500],
+            [500,725,318,150,500],[500,725,180,150,500],initial]
+        # This bounded recovery is the measured, staged forward-clearance path.
+        # Reject unfamiliar poses rather than folding directly through the chassis.
+        if waypoints and (abs(p[0]-500)>100 or abs(p[4]-500)>100 or not 100<=p[1]<=750 or not 20<=p[2]<=550 or not 100<=p[3]<=450):
+            raise ValueError('Arm pose is outside the supported staged init recovery')
+        previous=p
+        floor=min(.14,fk.get_fk(pulse2angle(p))[0][2]-.002)
+        for target in waypoints:
+            checked_pulses(target)
+            for i in range(21):
+                q=[a+(b-a)*i/20 for a,b in zip(previous,target)]
+                xyz=fk.get_fk(pulse2angle(q))[0]
+                if xyz[2]<floor or xyz[0]<.04:raise ValueError('Init recovery trajectory does not clear the chassis')
+            previous=target
+        self.expected=actual
+        self.plan={'base':dict(self.pose())}
+        self.locked=True
+        self.marker.write_text(json.dumps({'status':'RETURNING_TO_INIT','time':time.time()}))
+        self.state={'status':'RETURNING_TO_INIT','behavior_tree':'RETURN_ARM_TO_INIT: verify stationary base and open gripper → read actual joints → validate staged path → raise → fold above chassis → verify init → clear interrupted pickup','token':uuid.uuid4().hex}
+        try:
+            previous=p
+            for target in waypoints:
+                count=max(1,math.ceil(max(abs(a-b) for a,b in zip(previous,target))/75))
+                for index in range(1,count+1):
+                    step=[round(a+(b-a)*index/count) for a,b in zip(previous,target)]
+                    self.state['recovery_target']=step
+                    self.move(dict(enumerate(step,1)),3)
+                previous=target
+            measured=self.arm.read()
+            if any(abs(measured[i]-initial[i-1])>20 for i in measured):raise ValueError('Init position was not reached')
+            self.marker.unlink(missing_ok=True);self.locked=False;self.plan=None;self.expected=measured
+            self.state.update(status='IDLE',note='Arm init verified by motor feedback; gripper left open',actual_joints=measured)
+            return self.state
+        except Exception as error:
+            self.state.update(status='NEEDS_HELP',error=str(error))
+            try:
+                from servo_controller.bus_servo_control import set_servo_position
+                set_servo_position(self.arm.publisher,.2,tuple(self.arm.read().items()))
+            except Exception:pass
+            raise
+
+    def wave_move(self,target):
+        """Fixed greeting pose: no RGB-D, TF, map pose, IK or grasp alignment."""
+        import rclpy
+        from servo_controller.bus_servo_control import set_servo_position
+        self.guard()
+        if not self.arm.publisher.get_subscription_count():raise ValueError('No servo controller subscriber')
+        set_servo_position(self.arm.publisher,3,tuple(target.items()))
+        end=time.monotonic()+3.8
+        while time.monotonic()<end:rclpy.spin_once(self.node,timeout_sec=.02);self.guard()
+        actual=self.arm.read()
+        if any(abs(actual[i]-target[i])>20 for i in target):raise ValueError('Greeting arm did not reach pose; measured '+str(actual))
+        return actual
+
+    def wave_pose(self,action,request):
+        """Greeting motion only; preserve gripper, and never infer held-object absence."""
+        if request.get('confirmed') is not True:raise ValueError('Confirm empty gripper and greeting clearance')
+        initial={1:500,2:725,3:50,4:150,5:500}
+        raised={1:500,2:650,3:300,4:300,5:500}
+        self.guard()
+        if self.arm.initial is not None:raise ValueError('Restore camera scan before greeting')
+        if action=='wave_raise':
+            if self.locked or self.state.get('status') not in ('IDLE','PICK_PREVIEW','NEEDS_HELP'):
+                raise ValueError('Finish the existing arm operation before greeting')
+            actual=self.arm.read()
+            if any(abs(actual[i]-initial[i])>10 for i in initial):raise ValueError('Wave and speak must start at verified init')
+            self.expected=actual;self.plan={'kind':'WAVE_AND_SPEAK'}
+            self.locked=True;self.marker.write_text(json.dumps({'status':'WAVE_RAISING','time':time.time()}))
+            self.state={'status':'WAVE_RAISING','behavior_tree':'WAVE_AND_SPEAK: verify init → raise arm → speak → return init','token':uuid.uuid4().hex}
+            target=raised
+        else:
+            if self.state.get('status')!='WAVE_RAISED' or request.get('token')!=self.state.get('token'):
+                raise ValueError('No matching raised greeting to return')
+            target=initial
+        try:
+            actual=self.wave_move(target)
+            self.expected=actual
+            self.state.update(status='WAVE_RAISED' if action=='wave_raise' else 'IDLE',actual_joints=actual,token=uuid.uuid4().hex)
+            if action=='wave_return':self.locked=False;self.marker.unlink(missing_ok=True);self.plan=None
+            return self.state
+        except Exception as error:
+            self.state.update(status='NEEDS_HELP',error=str(error))
+            try:
+                from servo_controller.bus_servo_control import set_servo_position
+                set_servo_position(self.arm.publisher,.2,tuple(self.arm.read().items()))
+            except Exception:pass
+            raise
+
     def step(self,request):
         action=request.get('action')
-        if action=='preview':
-            try:return self.preview()
+        if action in ('wave_raise','wave_return'):return self.wave_pose(action,request)
+        review_trial=action=='approach_locked_review'
+        locked_trial=action in ('approach_locked','approach_locked_review')
+        if locked_trial:action='approach'
+        if action=='return_init':
+            if request.get('confirmed') is not True:raise ValueError('Return to init must be explicitly requested')
+            return self.return_to_init()
+        if action in ('preview','preview_lower10'):
+            try:return self.preview(-.01 if action=='preview_lower10' else 0.)
             except Exception as error:
                 if not self.locked and self.state.get('status')!='BASE_NAVIGATING':self.state.update(status='NEEDS_HELP',error=str(error))
                 raise
@@ -149,16 +304,21 @@ class Manipulation:
         self.guard();require_base(self.plan['base'],self.pose());self.verify()
         if action=='approach':
             if time.monotonic()-self.plan['created']>30:raise ValueError('Pickup preview expired; request a fresh preview')
-            target,_,approach_scene=self.target()
-            if not in_reach(target) or math.dist(target,self.plan['target'])>.015:raise ValueError('Cube moved since preview; request a fresh preview')
+            approach_scene={}
+            if not locked_trial:
+                target,_,approach_scene=self.target()
+                if not in_reach(target) or math.dist(target,self.plan['target'])>.015:raise ValueError('Cube moved since preview; request a fresh preview')
         if action=='lower' and time.monotonic()-self.plan.get('place_created',0)>30:raise ValueError('Place preview expired; inspect the surface again before a new placement preview')
+        if locked_trial:self.lock_target_at_init()
         self.locked=True;self.marker.write_text(json.dumps({'status':status,'time':time.time()}))
         try:
             if action=='approach':
                 self.move({10:150},.8);self.move(self.plan['poses']['above']);self.move(self.plan['poses']['grasp'])
                 self.state.update(status='VERIFYING_GRASP_ALIGNMENT')
                 self.verify_grasp_alignment(approach_scene.get('image_stamp',0))
-                self.move({10:560},1,False);self.move(self.plan['poses']['lift']);status='AWAITING_HOLD_CONFIRMATION'
+                if review_trial:status='AT_GRASP'
+                else:
+                    self.move({10:560},1,False);self.move(self.plan['poses']['lift']);status='AWAITING_HOLD_CONFIRMATION'
             elif action=='close_lift':
                 self.verify_grasp_alignment(0)
                 self.move({10:560},1,False);self.move(self.plan['poses']['lift']);status='AWAITING_HOLD_CONFIRMATION'

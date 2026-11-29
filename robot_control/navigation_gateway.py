@@ -54,7 +54,7 @@ class NavigationManager:
             self.pending[identifier]=(event,result);process=self.process
         try:
             with self.write_lock:process.stdin.write((json.dumps({'id':identifier,'command':command,**request})+'\n').encode());process.stdin.flush()
-            if not event.wait(40 if command in ('manipulation','pickup_navigate') else 25 if command=='preview' else 10):raise ValueError('Robot request timed out; reconnect if the connection is unavailable')
+            if not event.wait(60 if command in ('manipulation','pickup_navigate') else 25 if command=='preview' else 10):raise ValueError('Robot request timed out; reconnect if the connection is unavailable')
             if result.get('error'):raise ValueError(result['error'])
             return result.get('result',{})
         finally:
@@ -73,7 +73,7 @@ def validate(command,request):
     if not isinstance(request,dict) or set(request)!=expected[command]:raise ValueError('Unexpected navigation parameters')
     if command=='pickup_navigate' and (not isinstance(request['token'],str) or not isinstance(request['preview_token'],str) or request['ready_confirmed'] is not True):raise ValueError('Confirm the current pickup route')
     if command=='manipulation':
-        if request['action'] not in ('preview','approach','close_lift','confirm_held','place_preview','lower','release','confirm_placed','restore') or not isinstance(request['token'],str) or request['confirmed'] is not True:raise ValueError('Invalid or unconfirmed manipulation action')
+        if request['action'] not in ('wave_raise','wave_return','preview','approach','approach_locked','approach_locked_review','preview_lower10','close_lift','confirm_held','place_preview','lower','release','confirm_placed','restore','return_init') or not isinstance(request['token'],str) or request['confirmed'] is not True:raise ValueError('Invalid or unconfirmed manipulation action')
     if 'goal' in request:request={'goal':goal(request['goal'])}
     if command=='footprint_profile' and (request['profile'] not in ('COMPACT_FOLDED','EXTENDED') or request['arm_pose_confirmed'] is not True):raise ValueError('Choose a supported footprint and confirm the physical arm pose')
     if command=='navigate' and (request['ready_confirmed'] is not True or not isinstance(request['preview_token'],str) or len(request['preview_token'])!=32):raise ValueError('A current preview and readiness confirmation are required')

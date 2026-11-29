@@ -934,3 +934,17 @@ retention confirmation remains. Tests cover stale frames, target displacement,
 and preventing closure after failed verification; physical validation is pending.
 The earlier Codex pickup used external-camera inspection and different depth
 handling; its success does not establish this new onboard check's reliability.
+
+RETURN_ARM_TO_INIT chat recovery
+-------------------------------
+Chat "Return arm to init" (or "bring the arm back to init position") directly
+requests bounded staged recovery, including from NEEDS_HELP. No new UI button.
+Actual gripper position must already be open; the skill never releases an object.
+Actual arm feedback determines the path; unsupported poses and low endpoint
+clearance are rejected. Each waypoint checks feedback; errors hold measured
+joints. Success verifies init before deleting the persistent manipulation lock.
+The base stays stationary. Starting mapping remains available while manipulation
+is locked so stationary pose feedback can be restored after a gateway restart;
+base navigation remains blocked. This endpoint-clearance check is not a full
+robot collision model. Recovery uses the staged sequence physically exercised
+in this session, with measured-pose bounds.

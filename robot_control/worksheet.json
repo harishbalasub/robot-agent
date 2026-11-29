@@ -1,0 +1,104 @@
+{
+  "version": 2,
+  "robot": "ROSOrin Pro",
+  "purpose": "User mission \u2192 worksheet-grounded LLM behavior tree \u2192 local contract validation \u2192 reviewed execution \u2192 verified outcome",
+  "policies": [
+    "LLM chooses mission skill composition; no natural-language regex routing except immediate stop.",
+    "No motion during planning.",
+    "Unknown or stale facts do not satisfy preconditions.",
+    "Physical runtime failures stop and request help.",
+    "Do not modify or replace the LLM tree during execution. Expose compound skill internals separately.",
+    "Manual controls are explicit direct controls, not mission compilation."
+  ],
+  "executors": {
+    "NAVIGATE": {
+      "parameters": {
+        "x": {
+          "type": "number",
+          "min": -1000,
+          "max": 1000
+        },
+        "y": {
+          "type": "number",
+          "min": -1000,
+          "max": 1000
+        },
+        "yaw": {
+          "type": "number",
+          "min": -3.141593,
+          "max": 3.141593
+        }
+      },
+      "contract": "Preview a route to the explicit map pose; human reviews it before native navigation. Arrival must be verified."
+    },
+    "START_MAPPING": {
+      "parameters": {},
+      "contract": "Connect if necessary, start live SLAM. No driving."
+    },
+    "SPEAK": {
+      "parameters": {
+        "text": {
+          "type": "string"
+        }
+      },
+      "contract": "Wait for confirmed audio playback completion."
+    },
+    "CHECK_CAMERA_AND_SPEAK": {
+      "parameters": {
+        "target": {
+          "type": "string",
+          "enum": [
+            "RED_CUBE"
+          ]
+        }
+      },
+      "contract": "Check current camera image with VLM, speak yes/no/uncertain. No motion."
+    },
+    "PICK_OBJECT": {
+      "parameters": {
+        "target": {
+          "type": "string",
+          "enum": [
+            "RED_CUBE"
+          ]
+        }
+      },
+      "contract": "Prepare fresh RGB-D pickup; shared controls review base approach and arm stages. Success only after held-object confirmation. Current calibration is experimental; trial offsets are NOT a validated general calibration."
+    },
+    "PLACE_OBJECT": {
+      "parameters": {
+        "destination": {
+          "type": "string",
+          "enum": [
+            "ORIGINAL_PICKUP_LOCATION"
+          ]
+        }
+      },
+      "contract": "Requires current session holding state and unchanged base; release and confirmation at original pickup location only."
+    },
+    "RETURN_ARM_TO_INIT": {
+      "parameters": {},
+      "contract": "Requires stationary base, open empty gripper, measured joints, checked staged recovery. Do not claim success unless init is verified."
+    },
+    "SCAN_CAMERA_ARM": {
+      "parameters": {},
+      "contract": "Scan and map object inventory using existing reviewed arm scan, VLM and RGB-D; restore initial pose."
+    },
+    "FIND_OCCLUDED_OBJECT": {
+      "parameters": {
+        "mission": {
+          "type": "string"
+        }
+      },
+      "contract": "The mission must describe a red cube behind an obstacle; includes requested approach side. Compile a search subtree with the LLM using full worksheet context, locally validate it, then execute its NAVIGATE/SELECT_VIEWPOINT/observation/recovery skills. Each selected viewpoint remains human-confirmed."
+    },
+    "WAVE_AND_SPEAK": {
+      "parameters": {
+        "text": {
+          "type": "string"
+        }
+      },
+      "contract": "Greeting: from verified init and empty gripper, raise/extend arm to the fixed greeting pose, speak the exact supplied text, then return to init with measured feedback. Preserve gripper opening; no side-to-side waving, navigation or pickup. Requires reviewed overhead/arm clearance and empty gripper. Failure or cancellation stops; do not continue speaking or report completion after failed motion."
+    }
+  }
+}

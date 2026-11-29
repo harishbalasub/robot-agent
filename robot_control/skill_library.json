@@ -291,6 +291,47 @@
         "Placement preview",
         "Human-verified placement; explicit separate initial-arm restoration"
       ]
+    },
+    {
+      "name": "RETURN_ARM_TO_INIT",
+      "robot": "ROSOrin Pro",
+      "description": "Return an empty, already-open gripper to init along a bounded staged path. Verify actual motor positions after each move and clear interrupted pickup only after init is verified. No base movement or gripper release.",
+      "availability": "Chat: Return arm to init; also available after interrupted pickup",
+      "parameters": {
+        "gripper": "Must already be open and empty",
+        "trajectory": "Raise forward, fold above chassis, return to init; unsupported poses rejected"
+      },
+      "outputs": [
+        "Measured init joint positions",
+        "Interrupted pickup lock cleared on verified success"
+      ]
+    },
+    {
+      "name": "FIND_OCCLUDED_OBJECT",
+      "robot": "ROSOrin Pro",
+      "description": "Compound search skill whose subtree is proposed by the LLM and validated against the search runtime contract.",
+      "availability": "Worksheet-grounded mission behavior tree",
+      "parameters": {
+        "mission": "Red-cube occluded search request including approach side"
+      },
+      "outputs": [
+        "Verified target evidence or failure/needs-help; no success on navigation alone"
+      ]
+    },
+    {
+      "name": "WAVE_AND_SPEAK",
+      "robot": "ROSOrin Pro",
+      "description": "Raise and extend the arm, speak the supplied greeting, then return to init. Preserves gripper opening. No lateral waving.",
+      "availability": "Worksheet-grounded mission; initial pose and empty gripper required; physical commissioning pending",
+      "parameters": {
+        "text": "Exact words to speak, 1\u2013500 printable characters"
+      },
+      "outputs": [
+        "Raised pose verified",
+        "Speech playback completed",
+        "Init pose verified"
+      ],
+      "requires": "Stationary base, arm at init, empty gripper, reviewed arm and overhead clearance"
     }
   ],
   "description": "Implemented ROSOrin Pro capabilities. Availability distinguishes behavior-tree actions, standalone commands and recovery helpers; catalog entries do not enable arbitrary tree composition."

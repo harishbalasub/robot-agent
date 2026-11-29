@@ -1,0 +1,20 @@
+const assert=require('node:assert/strict'),fs=require('node:fs');
+const {RobotMissionPlanner:p}=require('./mission_planner.js');
+const w=JSON.parse(fs.readFileSync('robot_control/worksheet.json')),lib=JSON.parse(fs.readFileSync('robot_control/skill_library.json'));
+const action=(id,skill,parameters={})=>({id,type:'Action',skill,parameters_json:JSON.stringify(parameters),children:[]});
+const plan=nodes=>({status:'READY',message:'',assumptions:[],root:'root',nodes:[{id:'root',type:'Sequence',skill:'NONE',parameters_json:'{}',children:nodes.map(n=>n.id)},...nodes]});
+(async()=>{
+const original=plan([action('pick','PICK_OBJECT',{target:'RED_CUBE'}),action('say','SPEAK',{text:'Done'})]);assert.equal(p.validate(original,w,lib),original);
+const seen=[];assert.equal(await p.execute(original,async(s,args)=>{seen.push(s);return true;}),true);assert.deepEqual(seen,['PICK_OBJECT','SPEAK']);
+const stops=[];await assert.rejects(p.execute(original,async s=>{stops.push(s);throw Error('Unverified grasp');}),/Unverified/);assert.deepEqual(stops,['PICK_OBJECT']);
+for(const skill of ['INVENTED_GRASP','ROTATE_RELATIVE'])assert.throws(()=>p.validate(plan([action('a',skill)]),w,lib),/Unsupported/);
+assert.throws(()=>p.validate(plan([action('a','NAVIGATE',{x:0,y:0,yaw:'90'})]),w,lib),/Invalid/);
+assert.throws(()=>p.validate(plan([action('a','PLACE_OBJECT',{destination:'TABLE'})]),w,lib),/Invalid/);
+const cyclic=plan([action('a','SPEAK',{text:'x'})]);cyclic.nodes[0].children=['root'];assert.throws(()=>p.validate(cyclic,w,lib),/Cyclic/);
+const assumptions=plan([action('a','SPEAK',{text:'x'})]);assumptions.assumptions=['Assume cube grasped'];assert.throws(()=>p.validate(assumptions,w,lib),/Clarification/);
+const unknown=plan([action('a','SPEAK',{text:'x'})]);unknown.nodes.push(action('unused','SPEAK',{text:'x'}));assert.throws(()=>p.validate(unknown,w,lib),/Unreachable/);
+const fallback={...original,nodes:[{id:'root',type:'Fallback',skill:'NONE',parameters_json:'{}',children:['a','b']},action('a','SPEAK',{text:'a'}),action('b','SPEAK',{text:'b'})]};p.validate(fallback,w,lib);const alternatives=[];assert.equal(await p.execute(fallback,async(s,args)=>{alternatives.push(args.text);return args.text==='b';}),true);assert.deepEqual(alternatives,['a','b']);
+const prompt=p.prompt('Please retrieve it',w,lib,{});assert.ok(prompt.includes('PICK_OBJECT')&&prompt.includes('SELECT_VIEWPOINT')&&prompt.includes('WORKSHEET'));
+const ui=fs.readFileSync('robot_control/navigation_ui.js','utf8');const handler=ui.slice(ui.indexOf('async function handleChat'),ui.indexOf("$('robotChatForm').onsubmit"));assert.ok(handler.includes('RobotMissionUI.prepare(text)'));assert.ok(!handler.includes('parseRobotCommand')&&!handler.includes('.matches('));
+console.log('Worksheet grounding, topology preservation, typed skills, failures, alternatives and sole chat compiler routing passed');
+})().catch(e=>{console.error(e);process.exitCode=1;});

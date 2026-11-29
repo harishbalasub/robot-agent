@@ -6,7 +6,19 @@ All managed Nav2 velocities go through this process's bounded, heartbeat-gated r
 import argparse,base64,hashlib,json,math,os,queue,select,signal,subprocess,sys,tempfile,threading,time
 from uuid import uuid4
 
-def emit(**data):print(json.dumps(data,allow_nan=False),flush=True)
+_output_lock=threading.Lock()
+def emit(**data):
+    with _output_lock:print(json.dumps(data,allow_nan=False),flush=True)
+
+def acknowledge_heartbeat(request,manipulation_heartbeat,navigation_heartbeat,reply,clock=time.monotonic):
+    # A blocking arm operation must never hold browser HTTP connections open
+    # waiting for heartbeat responses from the main command queue.
+    if request.get('command')!='heartbeat':return False
+    now=clock()
+    manipulation_heartbeat[0]=now
+    navigation_heartbeat[0]=now
+    reply(request.get('id'),{'status':'OK'})
+    return True
 def yaw(q):return math.atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z))
 def main():
     p=argparse.ArgumentParser();p.add_argument('--config',required=True);p.add_argument('--contract',required=True);p.add_argument('--modules',required=True);args=p.parse_args()
@@ -56,7 +68,7 @@ def main():
         for line in sys.stdin:
             try:
                 request=json.loads(line)
-                if request.get('command')=='heartbeat':manipulation_heartbeat[0]=time.monotonic()
+                if acknowledge_heartbeat(request,manipulation_heartbeat,last_heartbeat,reply):continue
                 messages.put(request)
             except ValueError:pass
         eof.set()
@@ -413,7 +425,7 @@ def main():
             for _ in range(min(messages.qsize(),20)):
                 request=messages.get();identifier=request.get('id');command=request.get('command')
                 try:
-                    if manipulation.locked and command not in ('manipulation','heartbeat','cancel'):raise ValueError('Finish pickup/place and restore the arm before navigation, mapping changes or scanning')
+                    if manipulation.locked and command not in ('manipulation','heartbeat','cancel','start_mapping'):raise ValueError('Finish pickup/place and restore the arm before navigation, mapping changes or scanning')
                     if command=='pickup_navigate':
                         if search_mode['enabled'] or not state.get('preview'):raise ValueError('Stop search and preview the pickup route first')
                         manipulation_heartbeat[0]=time.monotonic()

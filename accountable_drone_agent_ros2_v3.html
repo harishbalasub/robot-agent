@@ -251,7 +251,7 @@ async function callOpenAI(key,model,goal,options={}){
  log("Local proxy unavailable; attempting direct OpenAI browser call (prototype only).","warn");
  const body={
    model,
-   instructions:"Compile the user drone mission into the supplied JSON schema. Do not invent unsupported capabilities or facts.",
+   instructions:"Compile the user mission using the supplied robot context and JSON schema. Do not invent unsupported capabilities or facts.",
    input:options.prompt||compilerPrompt(goal),
    text:{format:{type:"json_schema",name:"drone_mission_spec",strict:true,schema:options.schema||MISSION_SCHEMA}}
  };
@@ -1036,8 +1036,10 @@ updateMode();updatePanels();refreshObservation("initialization");log("Chat-first
 <script src="robot_control/visual_mission.js?v=20261122-visual1"></script>
 <script src="robot_control/route_readiness.js?v=route-controls-v3"></script>
 <script src="robot_control/camera_check.js?v=1"></script>
-<script src="robot_control/navigation_ui.js?v=single-chat-clearance-v2"></script>
-<script src="robot_control/search_ui.js?v=clean-v7"></script>
-<script src="robot_control/manipulation_ui.js?v=selected-route-v8"></script>
+<script src="robot_control/navigation_ui.js?v=worksheet-v1"></script>
+<script src="robot_control/search_ui.js?v=worksheet-v2"></script>
+<script src="robot_control/manipulation_ui.js?v=init-lock-v2"></script>
+<script src="robot_control/mission_planner.js?v=worksheet-v1"></script>
+<script src="robot_control/mission_ui.js?v=wave-v1"></script>
 </body>
 </html>
