@@ -9,13 +9,19 @@ const ctx={window:{RobotMissionPlanner,RobotChatBridge:{say(){},getNavigationSta
 vm.runInNewContext(fs.readFileSync('robot_control/mission_ui.js','utf8'),ctx);
 (async()=>{await ctx.window.RobotMissionUI.prepare('Retrieve the scarlet cube and announce that you have it');assert.deepEqual(actions,[]);assert.ok(options.prompt.includes('PICK_OBJECT')&&options.prompt.includes('SELECT_VIEWPOINT')&&options.prompt.includes('WORKSHEET'));assert.ok(el('searchTree').textContent.includes('PICK_OBJECT'));assert.equal(el('searchRun').disabled,true);el('searchClearance').checked=true;await el('searchRun').onclick();assert.deepEqual(actions,[['skill','PICK_OBJECT'],['speak','I have the cube']]);assert.ok(el('searchStatus').textContent.includes('SUCCEEDED'));assert.equal(requests.filter(([p,o])=>o?.method==='POST').length,0);// A reference ambiguity must keep the delegated controls alive until the user resolves it.
 proposal.nodes=[{id:'llm-root',type:'Action',skill:'FIND_OCCLUDED_OBJECT',parameters_json:JSON.stringify({mission:'Find the red cube behind the obstacle'}),children:[]}];
-let search={status:'IDLE'};
+let search={status:'IDLE'},finishSearchPreparation;
 ctx.window.RobotSearchUI.status=()=>search;
-ctx.window.RobotSearchUI.prepare=async()=>{search={id:'search-1',status:'NEEDS_HELP',reference_required:true,outcome:{reason:'Multiple obstacles ahead could match; clarify the reference'}};el('searchReferencePanel').hidden=false;};
+ctx.window.RobotSearchUI.prepare=async()=>{await new Promise(resolve=>{finishSearchPreparation=resolve;});search={id:'search-1',status:'NEEDS_HELP',reference_required:true,outcome:{reason:'Multiple obstacles ahead could match; clarify the reference'}};el('searchReferencePanel').hidden=false;};
 await ctx.window.RobotMissionUI.prepare('Find the red cube behind the obstacle');
 el('searchClearance').checked=true;
 const running=el('searchRun').onclick();
 await new Promise(resolve=>setTimeout(resolve,30));
+assert.equal(el('searchContents').hidden,false,'reviewed plan stays visible during delayed skill preparation');
+assert.ok(el('searchTree').textContent.includes('FIND_OCCLUDED_OBJECT'));
+ctx.window.RobotMissionUI.setSkillDetail('Preparing search execution');
+assert.ok(el('searchTree').textContent.includes('FIND_OCCLUDED_OBJECT'));
+assert.ok(el('searchTree').textContent.includes('Preparing search execution'));
+finishSearchPreparation();await new Promise(resolve=>setTimeout(resolve,30));
 assert.equal(ctx.window.RobotMissionUI.ownsPanel(),false);
 assert.equal(el('searchReferencePanel').hidden,false);
 assert.ok(el('searchStatus').textContent.includes('Multiple obstacles'));
