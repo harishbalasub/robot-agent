@@ -12,12 +12,12 @@ function render(){if(!proposal)return;$('searchContents').hidden=false;$('search
 async function prepare(text){
  if(phase==='RUNNING'||window.RobotSearchUI?.isActive()||window.RobotManipulationUI?.status()?.status==='BASE_NAVIGATING')throw Error('Stop the active mission before replanning.');
  const key=$('apiKey').value.trim();if(!key)throw Error('Enter the selected provider API key. Chat missions are compiled by the LLM using the robot worksheet.');
- const request=++version;phase='COMPILING';delegated=false;route=null;
+ const reviewedSpec=proposal&&text===source?$('searchSpec').textContent:null;const request=++version;phase='COMPILING';delegated=false;route=null;
  // A new request must never display the previous proposal or its execution artifacts.
  proposal=null;activeSkill=null;nodeStates={};events=[];window.RobotSearchUI?.resetPresentation?.();
  for(const id of ['searchSpec','searchTree','searchValidation','searchTrace','searchRoutePreview','searchReferenceOptions','inventoryResults'])$(id).textContent='';
  $('searchEvidence').hidden=true;$('searchReferencePanel').hidden=true;$('searchViewpointChat').hidden=true;
- $('searchContents').hidden=true;$('searchEmpty').hidden=false;$('searchEmpty').textContent='Generating the latest mission plan…';
+ $('searchSpec').textContent=reviewedSpec||JSON.stringify({mission:text},null,2);$('searchTree').textContent='Generating behavior tree…';$('searchStatus').textContent='Generating behavior tree…';$('searchRun').disabled=true;$('searchPreview').disabled=true;$('searchReprepare').disabled=true;$('searchContents').hidden=false;$('searchEmpty').hidden=true;
  render();try{bridge.say('Agent','Compiling your mission with the robot worksheet and skill library. No motion will start.');
  [worksheet,library]=await Promise.all(['/robot_control/worksheet.json','/robot_control/skill_library.json'].map(async path=>{const r=await fetch(path,{cache:'no-store'});if(!r.ok)throw Error('Robot worksheet or skill library unavailable');return r.json();}));
  const nav=bridge.getNavigationState?.()||{};const context={connection:nav.status,pose:nav.pose,manipulation:window.RobotManipulationUI?.status()?.status,conversation:history.slice(-6)};
@@ -26,7 +26,7 @@ async function prepare(text){
  if(request!==version)return;planner.validate(candidate,worksheet,library);
  proposal=JSON.parse(JSON.stringify(candidate));source=text;const clearance=$('searchClearance').parentElement;if(clearance?.lastChild?.nodeType===3)clearance.lastChild.textContent=proposal.nodes.some(n=>n.skill==='WAVE_AND_SPEAK')?' I confirm the gripper is empty, the arm is at init, and the raised arm path and overhead space are clear.':' I reviewed the current mission and checked room, chassis and arm clearance.';phase=candidate.status==='READY'?'PREPARED':candidate.status;delegated=false;activeSkill=null;route=null;nodeStates={};events=[];history.push({user:text,agent:candidate.message});$('searchClearance').checked=false;render();
  bridge.say('Agent',candidate.status==='READY'?'Worksheet-grounded behavior tree prepared. Review it below before Run.':candidate.message);$('robotSearch').scrollIntoView({block:'start',behavior:'smooth'});
- }catch(e){if(request===version){phase='COMPILATION_FAILED';$('searchEmpty').textContent='Mission planning failed. See the chat message and try again.';events.push({time:new Date().toISOString(),message:e.message});render();}throw e;}
+ }catch(e){if(request===version){phase='COMPILATION_FAILED';$('searchTree').textContent='Behavior tree generation failed. See chat for details.';$('searchEmpty').hidden=false;$('searchEmpty').textContent='Mission planning failed. See the chat message and try again.';events.push({time:new Date().toISOString(),message:e.message});render();}throw e;}
 }
 function check(v){if(v!==version)throw Error('Mission cancelled');if(Date.now()>deadline)throw Error('Mission execution deadline exceeded');}
 async function waitFor(v,read){while(true){check(v);const result=await read();if(result!==undefined)return result;await sleep(500);}}
@@ -85,5 +85,5 @@ $('searchCancel').onclick=()=>cancel().catch(e=>bridge.say('Agent',e.message));
 $('searchReprepare').onclick=()=>proposal?prepare(source).catch(e=>bridge.say('Agent',e.message)):original.searchReprepare?.();
 $('searchSave').onclick=()=>{if(!proposal)return original.searchSave?.();const record={source,worksheet,skill_library:library,proposal,phase,node_states:nodeStates,events,skill_state:activeSkill?.includes('OBJECT')?window.RobotManipulationUI.status():window.RobotSearchUI.status()};const {image,...state}=record.skill_state||{};record.skill_state=state;const url=URL.createObjectURL(new Blob([JSON.stringify(record,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='robot-mission.json';a.click();URL.revokeObjectURL(url);};
 const previousClearance=$('searchClearance').onchange;$('searchClearance').onchange=()=>{previousClearance?.();if(proposal&&!delegated)render();};
-window.RobotMissionUI={isCompiling:()=>phase==='COMPILING',prepare,cancel,render,decorate,ownsPanel:()=>!!proposal&&!delegated};
+window.RobotMissionUI={hasPlan:()=>!!proposal,isCompiling:()=>phase==='COMPILING',prepare,cancel,render,decorate,ownsPanel:()=>!!proposal&&!delegated};
 })();
