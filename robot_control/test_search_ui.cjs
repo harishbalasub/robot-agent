@@ -43,5 +43,7 @@ let chosen=null,selectionResets=0;context.window.RobotChatBridge.getSelectedGoal
  const prompts=messages.filter(m=>String(m).includes('Which obstacle do you mean?')).length;
  await pollTimer();assert.equal(messages.filter(m=>String(m).includes('Which obstacle do you mean?')).length,prompts);
  current={...current,status:'PREPARED',reference_required:false,reference_selection:{candidate_id:'obstacle_1'},outcome:null};await pollTimer();assert.equal(el('searchReferencePanel').hidden,true);
+ current={...current,status:'NEEDS_HELP',reference_required:false,reference_selection:{candidate_id:'obstacle_1'},outcome:{reason:'Selected obstacle changed or is no longer distinct; refresh obstacle choices'}};
+ await pollTimer();await flush();assert.equal(el('searchReferencePanel').hidden,false);assert(el('searchReferenceOptions').innerHTML.includes('Choose 1'));
  console.log('Search UI start, exact heartbeat payload, stale polling and terminal lease tests passed');
 })().catch(e=>{console.error(e);process.exitCode=1});
