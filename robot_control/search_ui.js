@@ -60,9 +60,10 @@ function renderRoomMapping(){
  }
 
  for(const [index,event] of (job.events||[]).entries()){
-  if(event.type!=='ROOM_VIEWPOINT_NAVIGATION_FAILED')continue;
+  if(!['ROOM_VIEWPOINT_NAVIGATION_FAILED','ROOM_NAVIGATION_PROGRESS'].includes(event.type))continue;
   const key=job.id+':navigation-retry:'+index;if(roomEvidenceShown.has(key))continue;roomEvidenceShown.add(key);
-  bridge.say('Agent',event.retrying?'Nav2 could not reach that viewpoint. Refreshing the map and trying another viewpoint, preferably in a different direction.':'Nav2 could not reach four attempted viewpoints. Ending exploration and attempting to return to the start.');
+  if(event.type==='ROOM_NAVIGATION_PROGRESS'){bridge.say('Agent','Robot moved '+event.distance_m.toFixed(2)+' m. Resetting the navigation retry counter and continuing exploration.');continue;}
+  bridge.say('Agent',event.retrying?'Nav2 could not reach that viewpoint. Refreshing the map and trying another viewpoint, preferably in a different direction.':'Nav2 reached the limit of '+(event.retry_limit||10)+' consecutive failures without 0.5 m of progress. Ending exploration and attempting to return to the start.');
  }
  const selected=(job.events||[]).filter(e=>['ROOM_VIEWPOINT_SELECTED','ROOM_RETURN_TO_START'].includes(e.type)).at(-1);
  if(selected&&JSON.stringify(selected)!==lastEvent){lastEvent=JSON.stringify(selected);bridge.selectGoal(selected.goal);}

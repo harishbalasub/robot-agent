@@ -134,11 +134,13 @@ class RoomMapper:
         raise ValueError('Room camera heading could not be reached within bounded turns')
 
     def advance_viewpoint(self,snap):
-        """Try up to four destinations; only confirmed native aborts are retriable."""
+        """Retry native aborts; reset the consecutive-failure budget on progress."""
         from .search_executor import NavigationReplan
-        rejected=None
-        for attempt in range(4):
+        rejected=None;attempt=0;failures=0;limit=10
+        checkpoint=dict(self.nav.state()['pose'])
+        while failures<limit:
             self.guard()
+            attempt+=1
             choices=candidates(snap,self.visited,self.failed)
             if not choices:return None,'NO_FURTHER_VIEWPOINTS_UNDER_SPACING_AND_CLEARANCE_RULES'
             if rejected is not None:
@@ -159,15 +161,21 @@ class RoomMapper:
                     self.failed.append(candidate);self.event('ROOM_CANDIDATE_REJECTED',goal=candidate,reason=str(error));continue
                 target=candidate;break
             if target is None:return None,'NO_REACHABLE_CANDIDATES'
-            self.event('ROOM_VIEWPOINT_SELECTED',goal=target,attempt=attempt+1)
+            self.event('ROOM_VIEWPOINT_SELECTED',goal=target,attempt=attempt)
             try:self.travel(target)
             except NavigationReplan as error:
                 # Native Nav2 has aborted. Confirm rest and refresh the live map
                 # before planning again, including when it moved partway there.
                 self.a.stop_and_verify();self.guard()
                 self.failed.append(target);rejected=target
-                self.event('ROOM_VIEWPOINT_NAVIGATION_FAILED',goal=target,reason=str(error),attempt=attempt+1,retrying=attempt<3)
-                if attempt<3:snap=self.snapshot()
+                current=self.nav.state()['pose']
+                distance=math.hypot(current['x']-checkpoint['x'],current['y']-checkpoint['y'])
+                if distance>=.5:
+                    failures=0;checkpoint=dict(current)
+                    self.event('ROOM_NAVIGATION_PROGRESS',distance_m=distance,pose=current,consecutive_failures=0,retry_limit=limit)
+                else:failures+=1
+                self.event('ROOM_VIEWPOINT_NAVIGATION_FAILED',goal=target,reason=str(error),attempt=attempt,retrying=failures<limit,consecutive_failures=failures,retry_limit=limit)
+                if failures<limit:snap=self.snapshot()
                 continue
             return target,None
         return None,'VIEWPOINT_NAVIGATION_RETRY_LIMIT_REACHED'

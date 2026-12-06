@@ -24,7 +24,31 @@ class MappingTests(unittest.TestCase):
         with patch('robot_control.room_mapping.candidates',return_value=[{'x':1,'y':0,'yaw':0}]):
             target,ended=m.advance_viewpoint({})
         self.assertIsNone(target);self.assertEqual(ended,'VIEWPOINT_NAVIGATION_RETRY_LIMIT_REACHED')
-        self.assertEqual(m.travel.call_count,4);self.assertEqual(m.snapshot.call_count,3)
+        self.assertEqual(m.travel.call_count,10);self.assertEqual(m.snapshot.call_count,9)
+    def test_movement_resets_budget_even_after_native_abort(self):
+        from .search_executor import NavigationReplan
+        m=self.retry_mapper()
+        def travel(goal):
+            count=m.travel.call_count
+            if count==9:m.nav.state.return_value['pose']={'x':.6,'y':0,'yaw':0}
+            if count<18:raise NavigationReplan('aborted')
+        m.travel.side_effect=travel
+        with patch('robot_control.room_mapping.candidates',return_value=[{'x':2,'y':0,'yaw':0}]):
+            target,ended=m.advance_viewpoint({})
+        self.assertIsNone(ended);self.assertIsNotNone(target);self.assertEqual(m.travel.call_count,18)
+        resets=[c for c in m.event.call_args_list if c.args[0]=='ROOM_NAVIGATION_PROGRESS']
+        self.assertEqual(len(resets),1);self.assertEqual(resets[0].kwargs['consecutive_failures'],0)
+    def test_rotation_and_pose_jitter_do_not_reset_budget(self):
+        from .search_executor import NavigationReplan
+        m=self.retry_mapper()
+        def travel(goal):
+            m.nav.state.return_value['pose']={'x':.01*(m.travel.call_count%2),'y':0,'yaw':m.travel.call_count*.2}
+            raise NavigationReplan('aborted')
+        m.travel.side_effect=travel
+        with patch('robot_control.room_mapping.candidates',return_value=[{'x':2,'y':0,'yaw':0}]):
+            target,ended=m.advance_viewpoint({})
+        self.assertEqual(ended,'VIEWPOINT_NAVIGATION_RETRY_LIMIT_REACHED');self.assertEqual(m.travel.call_count,10)
+        self.assertFalse(any(c.args[0]=='ROOM_NAVIGATION_PROGRESS' for c in m.event.call_args_list))
     def test_stop_or_arm_error_never_retries(self):
         from .search_executor import SearchStopped
         for error in (SearchStopped('cancelled'),ValueError('Measured arm feedback timed out')):
