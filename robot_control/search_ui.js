@@ -65,9 +65,9 @@ function renderRoomMapping(){
   if(event.type==='ROOM_NAVIGATION_PROGRESS'){bridge.say('Agent','Robot moved '+event.distance_m.toFixed(2)+' m. Resetting the navigation retry counter and continuing exploration.');continue;}
   bridge.say('Agent',event.retrying?'Nav2 could not reach that viewpoint. Refreshing the map and trying another viewpoint, preferably in a different direction.':'Nav2 reached the limit of '+(event.retry_limit||10)+' consecutive failures without 0.5 m of progress. Ending exploration and attempting to return to the start.');
  }
- const selected=(job.events||[]).filter(e=>['ROOM_VIEWPOINT_SELECTED','ROOM_RETURN_TO_START'].includes(e.type)).at(-1);
+ const selected=(job.events||[]).filter(e=>['ROOM_VIEWPOINT_SELECTED','ROOM_NAVIGATION_LEG','ROOM_RETURN_TO_START'].includes(e.type)).at(-1);
  if(selected&&JSON.stringify(selected)!==lastEvent){lastEvent=JSON.stringify(selected);bridge.selectGoal(selected.goal);}
- const detail='MAP_ROOM: hold camera → capture and record → select safe viewpoint (prefer 1 m; minimum 0.75 m) and random heading → navigate → repeat → return and restore arm\n'+
+ const detail='MAP_ROOM: hold camera → capture and record → select unvisited viewpoint (prefer 1 m; minimum 0.75 m) and random heading → navigate in ~1 m legs → repeat → return and restore arm\n'+
   'Visited viewpoints: '+(job.visited_viewpoints?.length||0)+' / '+(job.spec?.max_viewpoints||'?')+'\n'+(job.events?.at(-1)?.type||job.status);
  if(window.RobotMissionUI?.hasPlan?.())window.RobotMissionUI.setSkillDetail(detail);else {$('searchTree').textContent=detail;$('searchSpec').textContent=JSON.stringify(job.spec,null,2);}
  if(job.outcome&&lastOutcome!==job.id+job.status){lastOutcome=job.id+job.status;bridge.say('Agent','Room mapping: '+job.outcome.reason+'; returned to start: '+(job.outcome.returned_to_start?'yes':'no'));}

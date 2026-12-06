@@ -1,13 +1,51 @@
 import json, math, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch, Mock
-from .room_mapping import candidates, validate_parameters, ObjectMemory, RoomMapper
+from .room_mapping import candidates, validate_parameters, ObjectMemory, RoomMapper,route_leg
 
 class MappingTests(unittest.TestCase):
     def retry_mapper(self):
         m=object.__new__(RoomMapper);m.nav=Mock();m.a=Mock();m.guard=Mock();m.event=Mock();m.snapshot=Mock(return_value={'fresh':True})
-        m.nav.state.return_value={'pose':{'x':0,'y':0,'yaw':0}};m.visited=[{'x':0,'y':0,'yaw':0}];m.failed=[];m.travel=Mock()
+        m.nav.state.return_value={'pose':{'x':0,'y':0,'yaw':0}};m.visited=[{'x':0,'y':0,'yaw':0}];m.failed=[];m.traveled=[];m.record_position=Mock();m.travel=Mock()
         return m
+    def test_leg_uses_route_distance_and_follows_corner(self):
+        goal={'x':2,'y':.6,'yaw':-2}
+        leg,final=route_leg({'path':[[0,0],[0,.6],[2,.6]]},{'x':0,'y':0},goal)
+        self.assertFalse(final);self.assertAlmostEqual(leg['x'],.4);self.assertAlmostEqual(leg['y'],.6);self.assertEqual(leg['yaw'],0)
+        final_goal,final=route_leg({'path':[[1.5,.6],[2,.6]]},{'x':1.5,'y':.6},goal)
+        self.assertTrue(final);self.assertEqual(final_goal,goal)
+    def test_long_travel_replans_short_legs_and_preserves_final_heading(self):
+        m=self.retry_mapper();del m.travel
+        m.travel_leg=Mock();m.a.plan.side_effect=lambda g:{'path':[[m.nav.state()['pose']['x'],0],[g['x'],g['y']]]}
+        def arrived(g,plan):m.nav.state.return_value['pose']=dict(g)
+        m.travel_leg.side_effect=arrived
+        m.travel({'x':2.7,'y':0,'yaw':1.2})
+        goals=[c.args[0] for c in m.travel_leg.call_args_list]
+        self.assertEqual([round(g['x'],2) for g in goals],[1,2,2.7])
+        self.assertEqual([g['yaw'] for g in goals],[0,0,1.2]);self.assertEqual(m.snapshot.call_count,2)
+    def test_actual_travel_history_excludes_uncaptured_places(self):
+        import threading
+        from types import SimpleNamespace
+        m=self.retry_mapper();del m.record_position
+        m.o=SimpleNamespace(lock=threading.RLock(),job={})
+        for x in (2,2.1,2.5):m.record_position({'x':x,'y':3,'yaw':0})
+        self.assertEqual(len(m.traveled),2)
+        self.assertEqual(m.o.job['traveled_positions'],m.traveled)
+        points=candidates(self.snapshot(),[{'x':1,'y':1,'yaw':0}],[],traveled=m.traveled)
+        self.assertTrue(points)
+        self.assertTrue(all(math.hypot(p['x']-q['x'],p['y']-q['y'])>=.5 for p in points for q in m.traveled))
+    def test_partial_positions_retained_when_native_navigation_aborts(self):
+        import threading
+        from types import SimpleNamespace
+        from .search_executor import NavigationReplan
+        m=self.retry_mapper();del m.record_position
+        m.o=SimpleNamespace(lock=threading.RLock(),job={})
+        def aborted(*args,on_pose):
+            on_pose({'x':0,'y':0,'yaw':0});on_pose({'x':.6,'y':0,'yaw':0})
+            raise NavigationReplan('trajectory infeasible')
+        m.a.navigate.side_effect=aborted
+        with self.assertRaises(NavigationReplan):m.travel_leg({'x':1,'y':0,'yaw':0},{'path':[[0,0],[1,0]]})
+        self.assertEqual([p['x'] for p in m.traveled],[0,.6]);self.assertEqual(len(m.visited),1)
     def test_native_abort_refreshes_map_and_prefers_different_direction(self):
         from .search_executor import NavigationReplan
         m=self.retry_mapper();east={'x':1,'y':0,'yaw':0};near_east={'x':2,'y':.1,'yaw':0};west={'x':-1,'y':0,'yaw':0}

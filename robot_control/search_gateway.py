@@ -186,7 +186,7 @@ class SearchAdapter:
             else:stable_since=None
             self.nav.call('heartbeat',{});time.sleep(.1)
         raise SearchStopped('Scan finished but fresh map/localization was not confirmed')
-    def navigate(self,goal,plan,obstacle,anchor,side):
+    def navigate(self,goal,plan,obstacle,anchor,side,on_pose=None):
         self.check_safety()
         self.nav.call('search_mode',{'enabled':True,'room_mapping':self.owner.job.get('kind')=='ROOM_MAPPING'})
         started=self.nav.call('navigate',{'preview_token':plan['preview']['token'],'ready_confirmed':True})
@@ -202,6 +202,8 @@ class SearchAdapter:
                 raise ValueError('Navigation stopped for a depth-stream gap; fresh sensing recovered, select a new action')
             self.nav.call('heartbeat',{});s=self.nav.state()
             if s.get('action_id')!=action_id:time.sleep(.1);continue
+            if on_pose and s.get('pose') and s['pose'].get('age_seconds',float('inf'))<1.5 and s.get('connection_age_seconds',float('inf'))<2:
+                on_pose(s['pose'])
             if s.get('navigation_backend')=='NATIVE_TEB' and s.get('status')=='ARRIVED':
                 self.stop_and_verify();self.owner.event({'type':'NAVIGATION_ARRIVAL_VERIFIED','action_id':action_id,'goal':goal,'pose':s.get('pose'),'source':'NATIVE_NAV2_ACTION_SUCCEEDED'});return
             from .navigation_contract import verified_action_arrival

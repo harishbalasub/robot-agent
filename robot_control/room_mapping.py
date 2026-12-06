@@ -19,7 +19,7 @@ def validate_parameters(p):
     return dict(p)
 
 
-def candidates(snapshot, visited, failed, spacing=1.0):
+def candidates(snapshot, visited, failed, spacing=1.0, traveled=()):
     """Known-free standoff poses overlooking frontiers, separated from all visits.
 
     Prefer 1m spacing; allow 0.75m frontier steps. Native Nav2 validates clearance.
@@ -49,6 +49,7 @@ def candidates(snapshot, visited, failed, spacing=1.0):
             separation=min(math.hypot(x-v['x'],y-v['y']) for v in visited)
             if separation<.75:continue
             if any(math.hypot(x-v['x'],y-v['y'])<.5 for v in failed):continue
+            if any(math.hypot(x-v['x'],y-v['y'])<.5 for v in traveled):continue
             # Native planning validates footprint and route; do not reject
             # usable poses with a second oversized circular footprint here.
             near=[f for f in frontier if (f[0]-i)**2+(f[1]-j)**2<=reach*reach]
@@ -63,6 +64,22 @@ def candidates(snapshot, visited, failed, spacing=1.0):
         if all(math.hypot(p['x']-q['x'],p['y']-q['y'])>=.5 for q in diverse if q['preferred']==p['preferred']):diverse.append(p)
         if len(diverse)==24:break
     return [{k:p[k] for k in ('x','y','yaw')} for p in diverse]
+
+
+def route_leg(plan,current,goal,max_distance=1.0):
+    """Follow the planned polyline, never a straight shortcut through obstacles."""
+    path=plan.get('path')
+    if not isinstance(path,list) or not path:raise ValueError('Room navigation preview has no route')
+    points=[(current['x'],current['y'])]+[tuple(p[:2]) for p in path]
+    if any(len(p)!=2 or any(not math.isfinite(v) for v in p) for p in points):raise ValueError('Invalid room navigation route')
+    distance=0.
+    for (x,y),(nx,ny) in zip(points,points[1:]):
+        length=math.hypot(nx-x,ny-y)
+        if length and distance+length>max_distance+.05:
+            remaining=max(0,max_distance-distance);fraction=remaining/length
+            return {'x':x+fraction*(nx-x),'y':y+fraction*(ny-y),'yaw':math.atan2(ny-y,nx-x)},False
+        distance+=length
+    return dict(goal),True
 
 
 class ObjectMemory:
@@ -103,7 +120,7 @@ class ObjectMemory:
 class RoomMapper:
     def __init__(self,owner,adapter,memory_path):
         self.o,self.a,self.nav=owner,adapter,owner.navigation
-        self.memory=ObjectMemory(memory_path);self.visited=[];self.failed=[]
+        self.memory=ObjectMemory(memory_path);self.visited=[];self.failed=[];self.traveled=[]
     def event(self,kind,**fields):self.o.event({'type':kind,**fields})
     def guard(self):
         self.a.check_safety()
@@ -111,9 +128,35 @@ class RoomMapper:
     def snapshot(self):
         self.guard();s=self.nav.call('mapping_snapshot',{});self.memory.save_map(self.session,s);return s
     def travel(self,g,rotation=False):
+        if rotation:
+            self.guard();return self.travel_leg(g,self.a.plan_rotation(g))
+        while True:
+            self.guard();current=self.nav.state()['pose'];self.record_position(current)
+            plan=self.a.plan(g);leg,final=route_leg(plan,current,g)
+            # Revalidate each intermediate destination. If its new route detours,
+            # shorten it again before dispatch instead of sending a long leg.
+            for _ in range(5):
+                if final:break
+                plan=self.a.plan(leg);shorter,fits=route_leg(plan,current,leg)
+                if fits:break
+                leg=shorter
+            else:raise ValueError('Could not plan a short room-navigation leg')
+            self.active_leg=leg
+            self.event('ROOM_NAVIGATION_LEG',goal=leg,viewpoint=g,final_leg=final)
+            self.travel_leg(leg,plan)
+            self.record_position(self.nav.state()['pose'])
+            if final:return
+            self.snapshot()  # Refresh the live map before the next leg.
+
+    def record_position(self,pose):
+        point={k:pose[k] for k in ('x','y','yaw')}
+        if not self.traveled or math.hypot(point['x']-self.traveled[-1]['x'],point['y']-self.traveled[-1]['y'])>=.2:
+            self.traveled.append(point)
+            with self.o.lock:self.o.job['traveled_positions']=list(self.traveled)
+
+    def travel_leg(self,g,plan):
         self.guard()
-        plan=self.a.plan_rotation(g) if rotation else self.a.plan(g)
-        self.a.navigate(g,plan,None,None,'AUTO')
+        self.a.navigate(g,plan,None,None,'AUTO',on_pose=self.record_position)
         # Independently confirm this skill's arrival tolerance, including heading.
         from .navigation_contract import verified_action_arrival
         deadline=time.monotonic()+3
@@ -141,7 +184,7 @@ class RoomMapper:
         while failures<limit:
             self.guard()
             attempt+=1
-            choices=candidates(snap,self.visited,self.failed)
+            choices=candidates(snap,self.visited,self.failed,traveled=self.traveled)
             if not choices:return None,'NO_FURTHER_VIEWPOINTS_UNDER_SPACING_AND_CLEARANCE_RULES'
             if rejected is not None:
                 current=self.nav.state()['pose']
@@ -162,13 +205,15 @@ class RoomMapper:
                 target=candidate;break
             if target is None:return None,'NO_REACHABLE_CANDIDATES'
             self.event('ROOM_VIEWPOINT_SELECTED',goal=target,attempt=attempt)
+            self.active_leg=target
             try:self.travel(target)
             except NavigationReplan as error:
                 # Native Nav2 has aborted. Confirm rest and refresh the live map
                 # before planning again, including when it moved partway there.
                 self.a.stop_and_verify();self.guard()
-                self.failed.append(target);rejected=target
+                self.failed.append(self.active_leg);rejected=self.active_leg
                 current=self.nav.state()['pose']
+                self.record_position(current)
                 distance=math.hypot(current['x']-checkpoint['x'],current['y']-checkpoint['y'])
                 if distance>=.5:
                     failures=0;checkpoint=dict(current)
