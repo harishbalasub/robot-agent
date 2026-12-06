@@ -5,7 +5,7 @@ const els=new Map(),el=id=>{if(!els.has(id))els.set(id,{value:'',textContent:'',
 el('apiKey').value='mock-key';el('provider').value='gemini';el('model').value='mock-model';
 const actions=[],requests=[];let job={status:'IDLE'},options;
 const proposal={status:'READY',message:'',assumptions:[],root:'llm-root',nodes:[{id:'llm-root',type:'Sequence',skill:'NONE',parameters_json:'{}',children:['llm-pick','llm-speak']},{id:'llm-pick',type:'Action',skill:'PICK_OBJECT',parameters_json:'{"target":"RED_CUBE"}',children:[]},{id:'llm-speak',type:'Action',skill:'SPEAK',parameters_json:'{"text":"I have the cube"}',children:[]}]};
-const ctx={window:{RobotMissionPlanner,RobotChatBridge:{say(){},getNavigationState:()=>({status:'MAP_READY'}),speakText:async text=>actions.push(['speak',text])},RobotManipulationUI:{status:()=>job,prepareSkill:async name=>{actions.push(['skill',name]);job={status:'HOLDING'};},releaseMission(){}},RobotSearchUI:{isActive:()=>false,status:()=>({}),cancel:async()=>{}}},document:{getElementById:el,createElement:()=>({click(){}})},setTimeout,Date,JSON,Promise,Blob,URL,fetch:async(path,opts)=>{requests.push([path,opts]);return {ok:true,json:async()=>path.endsWith('worksheet.json')?worksheet:path.endsWith('skill_library.json')?library:{}};},callGemini:async(key,model,text,o)=>{options=o;return structuredClone(proposal);}};
+const ctx={window:{RobotMissionPlanner,RobotChatBridge:{say(){},getNavigationState:()=>({status:'MAP_READY'}),speakText:async text=>actions.push(['speak',text])},RobotManipulationUI:{status:()=>job,prepareSkill:async name=>{actions.push(['skill',name]);job={status:'HOLDING'};},releaseMission(){}},RobotSearchUI:{isActive:()=>false,status:()=>({}),cancel:async()=>{}}},document:{getElementById:el,createElement:()=>({click(){}})},setTimeout,Date,JSON,Promise,Blob,URL,fetch:async(path,opts)=>{requests.push([path,opts]);return {ok:true,json:async()=>path.endsWith('worksheet.json')?worksheet:path.endsWith('skill_library.json')?library:path.endsWith('navigation/state')?{status:'MAP_READY',mode:'native_live_slam',pose:{x:0,y:0,yaw:0},bt_path:'map-session'}:{}};},callGemini:async(key,model,text,o)=>{options=o;return structuredClone(proposal);}};
 vm.runInNewContext(fs.readFileSync('robot_control/mission_ui.js','utf8'),ctx);
 (async()=>{await ctx.window.RobotMissionUI.prepare('Retrieve the scarlet cube and announce that you have it');assert.deepEqual(actions,[]);assert.ok(options.prompt.includes('PICK_OBJECT')&&options.prompt.includes('SELECT_VIEWPOINT')&&options.prompt.includes('WORKSHEET'));assert.ok(el('searchTree').textContent.includes('PICK_OBJECT'));assert.equal(el('searchRun').disabled,true);el('searchClearance').checked=true;await el('searchRun').onclick();assert.deepEqual(actions,[['skill','PICK_OBJECT'],['speak','I have the cube']]);assert.ok(el('searchStatus').textContent.includes('SUCCEEDED'));assert.equal(requests.filter(([p,o])=>o?.method==='POST').length,0);// A reference ambiguity must keep the delegated controls alive until the user resolves it.
 proposal.nodes=[{id:'llm-root',type:'Action',skill:'FIND_OCCLUDED_OBJECT',parameters_json:JSON.stringify({mission:'Find the red cube behind the obstacle'}),children:[]}];
@@ -48,7 +48,7 @@ await ctx.window.RobotMissionUI.prepare('Map the room and return to start');el('
 await el('searchRun').onclick();assert.equal(mappingParameters.camera_elevation_degrees,60);assert.equal(mappingParameters.max_viewpoints,5);
 assert.ok(el('searchTree').textContent.includes('MAP_ROOM'));assert.ok(el('searchStatus').textContent.includes('SUCCEEDED'));
 let attempts=0;
-ctx.window.RobotSearchUI.startRoomMapping=async p=>{attempts++;if(attempts===1)throw Error('Live map pose unavailable');search={id:'mapping-retry',kind:'ROOM_MAPPING',status:'SUCCEEDED'};};
+ctx.window.RobotSearchUI.startRoomMapping=async p=>{attempts++;if(attempts===1)throw Error('Camera unavailable');search={id:'mapping-retry',kind:'ROOM_MAPPING',status:'SUCCEEDED'};};
 await ctx.window.RobotMissionUI.prepare('Map the room and return to start');el('searchClearance').checked=true;
 await el('searchRun').onclick();
 assert.ok(el('searchStatus').textContent.includes('NEEDS_HELP'));
@@ -63,9 +63,33 @@ ctx.callGemini=async()=>structuredClone(proposal);
 const baseFetch=ctx.fetch;let posePolls=0;
 ctx.fetch=async(path,opts)=>{
  if(path==='/api/robot/navigation/start_mapping')throw Error('Must not restart an existing live map');
- if(path==='/api/robot/navigation/state')return {ok:true,json:async()=>({status:'STOPPED',mode:'native_live_slam',owned_stack:true,pose:++posePolls>2?{x:0,y:0,yaw:0}:null,map:{id:'same-map'},planner_available:true,navigator_available:true})};
+ if(path==='/api/robot/navigation/state')return {ok:true,json:async()=>({status:'STOPPED',mode:'native_live_slam',owned_stack:true,bt_path:'map-session',pose:++posePolls>2?{x:0,y:0,yaw:0}:null,map:{id:'same-map'},planner_available:true,navigator_available:true})};
  return baseFetch(path,opts);
 };
 await ctx.window.RobotMissionUI.prepare('Map the room');el('searchClearance').checked=true;
 await el('searchRun').onclick();assert.ok(posePolls>2);assert.equal(attempts,3);assert.ok(el('searchStatus').textContent.includes('SUCCEEDED'));
+// MAP_ROOM waits without starting, survives a pose disappearing at POST, then starts.
+proposal.nodes=[{id:'llm-root',type:'Action',skill:'MAP_ROOM',parameters_json:'{\"camera_elevation_degrees\":60,\"max_viewpoints\":5}',children:[]}];
+let fresh=false,startCalls=0;
+ctx.fetch=async(path,opts)=>path.endsWith('navigation/state')?{ok:true,json:async()=>({status:'MAP_READY',mode:'native_live_slam',bt_path:'map-session',pose:fresh?{x:0,y:0,yaw:0}:null})}:baseFetch(path,opts);
+ctx.window.RobotSearchUI.startRoomMapping=async()=>{if(++startCalls===1)throw Error('Live map pose unavailable');search={status:'SUCCEEDED'};};
+await ctx.window.RobotMissionUI.prepare('Map the room');el('searchClearance').checked=true;
+const waiting=el('searchRun').onclick();await new Promise(r=>setTimeout(r,30));
+assert.equal(startCalls,0);assert.ok(el('searchStatus').textContent.includes('Waiting for a fresh starting pose'));
+fresh=true;await waiting;assert.equal(startCalls,2);assert.ok(el('searchStatus').textContent.includes('SUCCEEDED'));
+// Stop during the startup wait must not start mapping later.
+fresh=false;startCalls=0;
+await ctx.window.RobotMissionUI.prepare('Map the room');el('searchClearance').checked=true;
+const stopping=el('searchRun').onclick();await new Promise(r=>setTimeout(r,30));
+await ctx.window.RobotMissionUI.cancel();fresh=true;await stopping;
+assert.equal(startCalls,0);assert.ok(el('searchStatus').textContent.includes('CANCELLED'));
+// A persistent missing pose ends in a bounded, retryable failure.
+fresh=false;startCalls=0;
+await ctx.window.RobotMissionUI.prepare('Map the room');el('searchClearance').checked=true;
+const timingOut=el('searchRun').onclick();await new Promise(r=>setTimeout(r,30));
+ctx.Date=class extends Date {static now(){return Date.now()+31000;}};
+await timingOut;ctx.Date=Date;
+assert.equal(startCalls,0);assert.ok(el('searchStatus').textContent.includes('NEEDS_HELP'));
+assert.ok(el('searchRunReadiness').textContent.includes('30 seconds'));
+assert.equal(el('searchRun').textContent,'Retry mission');
 console.log('Mission adapter: LLM action execution and obstacle clarification pause/resume passed');})().catch(e=>{console.error(e);process.exitCode=1});
