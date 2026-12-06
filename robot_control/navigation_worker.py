@@ -51,7 +51,10 @@ def main():
     # Keep TF reception independent of image processing, command handling and
     # the main loop's single-callback spin. Never spin one node in two executors.
     from rclpy.executors import SingleThreadedExecutor
-    tf_node=Node('agent_ui_navigation_tf');listener=TransformListener(tf,tf_node)
+    # Dynamic TF needs the newest sample, not reliable retransmission of old
+    # samples alongside camera traffic. Keep /tf_static's default transient-local
+    # reliable QoS so latched camera/base transforms are still available.
+    tf_node=Node('agent_ui_navigation_tf');listener=TransformListener(tf,tf_node,qos=qos_profile_sensor_data)
     tf_executor=SingleThreadedExecutor();tf_executor.add_node(tf_node)
     tf_thread=threading.Thread(target=tf_executor.spin,daemon=True);tf_thread.start()
     from rgbd_search_observer import RGBDSearchObserver
