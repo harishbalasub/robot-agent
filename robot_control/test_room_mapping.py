@@ -17,6 +17,15 @@ class MappingTests(unittest.TestCase):
         self.assertEqual([c.args[0] for c in mapper.nav.call.call_args_list],['arm_scan_begin','arm_scan_next'])
         self.assertTrue(any(c.args[0]=='ROOM_CAPTURE_FAILED' for c in mapper.event.call_args_list))
 
+    def test_native_room_mapping_sensing_policy(self):
+        from .navigation_worker import require_search_sensing
+        require_search_sensing({'obstacle_avoidance_enabled':True},{'ready':False},room_mapping=True)
+        with self.assertRaisesRegex(ValueError,'RGB-D'):
+            require_search_sensing({'obstacle_avoidance_enabled':True},{'ready':False})
+        for room in (True,False):
+            with self.assertRaisesRegex(ValueError,'obstacle avoidance'):
+                require_search_sensing({'obstacle_avoidance_enabled':False},{'ready':True},room_mapping=room)
+
     def test_mapping_guard_does_not_require_depth(self):
         import time, threading
         from types import SimpleNamespace

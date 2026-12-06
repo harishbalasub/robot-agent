@@ -19,6 +19,12 @@ def acknowledge_heartbeat(request,manipulation_heartbeat,navigation_heartbeat,re
     navigation_heartbeat[0]=now
     reply(request.get('id'),{'status':'OK'})
     return True
+def require_search_sensing(state, health, room_mapping=False):
+    if not state.get('obstacle_avoidance_enabled'):
+        raise ValueError('Native obstacle avoidance is required')
+    if not room_mapping and not health.get('ready'):
+        raise ValueError('Search requires live RGB-D sensing and native obstacle avoidance')
+
 def yaw(q):return math.atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z))
 def main():
     p=argparse.ArgumentParser();p.add_argument('--config',required=True);p.add_argument('--contract',required=True);p.add_argument('--modules',required=True);args=p.parse_args()
@@ -51,7 +57,7 @@ def main():
     from rgbd_search_observer import RGBDSearchObserver
     from search_geometry import side_path_valid
     cfg['search_sensors'].setdefault('obstacle_cloud_topic','/agent_ui/search/depth_points')
-    observer=RGBDSearchObserver(node,tf,cfg['search_sensors']);search_mode={'enabled':False,'constraint':None}
+    observer=RGBDSearchObserver(node,tf,cfg['search_sensors']);search_mode={'enabled':False,'constraint':None,'room_mapping':False}
     from arm_scan import ArmScanDriver
     def arm_stationary():
         with messages.mutex:
@@ -203,7 +209,7 @@ def main():
         reason=('Localization transform unavailable' if pose() is None else
                 'LiDAR updates delayed' if time.monotonic()-last_scan[0]>1.5 else
                 'Odometry updates delayed' if time.monotonic()-last_odom[0]>1.5 else
-                'RGB-D updates delayed' if search_mode['enabled'] and not observer.health().get('motion_ready',False) else None)
+                'RGB-D updates delayed' if search_mode['enabled'] and not search_mode['room_mapping'] and not observer.health().get('motion_ready',False) else None)
         if reason:
             update_stable[0]=None
             zero()
@@ -358,7 +364,7 @@ def main():
         if state['active'] or nav_pending[0] or active_handle[0] is not None or cancel_pending[0]:raise ValueError('Wait for navigation cancellation to settle before starting another action')
         current=ready()
         if not state.get('footprint_verified'):raise ValueError('Wait for both navigation costmaps to acknowledge the robot footprint')
-        if search_mode['enabled'] and (not state.get('obstacle_avoidance_enabled') or not observer.health()['ready']):raise ValueError('Search requires live RGB-D sensing and native obstacle avoidance')
+        if search_mode['enabled']:require_search_sensing(state,observer.health(),search_mode['room_mapping'])
         scope['require_preview'](state['preview'],request.get('preview_token'),state['map']['id'],current,time.monotonic(),cfg['preview_timeout_seconds'])
         if not navigator.server_is_ready() or not lifecycle['bt_navigator'] or not lifecycle['controller_server']:raise ValueError('Nav2 navigator is not ready')
         if search_mode['enabled'] and (state['preview'].get('rotation_only',False) or cfg.get('search_motion_profile','LEGACY_NAV2')=='FORWARD_ONLY'):
@@ -501,8 +507,10 @@ def main():
                     elif command=='search_mode':
                         if state['active'] or nav_pending[0]:raise ValueError('Stop before changing search constraints')
                         enabled=request['enabled'] is True
-                        if enabled and (not state.get('obstacle_avoidance_enabled') or not observer.health()['ready']):raise ValueError('Search requires live RGB-D sensing and native obstacle avoidance')
-                        search_mode.update(enabled=enabled,constraint=request.get('constraint'));reply(identifier,{'enabled':enabled})
+                        room_mapping=enabled and request.get('room_mapping') is True
+                        if room_mapping and not native:raise ValueError('Room mapping requires native navigation')
+                        if enabled:require_search_sensing(state,observer.health(),room_mapping)
+                        search_mode.update(enabled=enabled,constraint=request.get('constraint'),room_mapping=room_mapping);reply(identifier,{'enabled':enabled,'room_mapping':room_mapping})
                     elif command=='footprint_profile':reply(identifier,set_footprint_profile(request))
                     elif command=='start_mapping':start_stack();reply(identifier,{'status':state['status']})
                     elif command=='preview':plan(identifier,request)

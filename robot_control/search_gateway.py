@@ -188,7 +188,7 @@ class SearchAdapter:
         raise SearchStopped('Scan finished but fresh map/localization was not confirmed')
     def navigate(self,goal,plan,obstacle,anchor,side):
         self.check_safety()
-        self.nav.call('search_mode',{'enabled':True})
+        self.nav.call('search_mode',{'enabled':True,'room_mapping':self.owner.job.get('kind')=='ROOM_MAPPING'})
         started=self.nav.call('navigate',{'preview_token':plan['preview']['token'],'ready_confirmed':True})
         action_id=started.get('action_id')
         if not action_id:self.stop();raise ValueError('Navigation action identity missing; reconnect the map adapter')
@@ -332,7 +332,7 @@ class SearchManager:
             if state.get('mode')!='native_live_slam':raise ValueError('Start live SLAM before mapping the room')
             if state.get('active') or state.get('navigation_pending') or state.get('arm_scan_active') or state.get('manipulation_locked'):raise ValueError('Stop navigation and restore the empty camera arm first')
             if not state.get('pose') or not state.get('bt_path'):raise ValueError('Live map pose unavailable')
-            self.navigation.call('search_mode',{'enabled':True})
+            self.navigation.call('search_mode',{'enabled':True,'room_mapping':True})
             identifier=uuid.uuid4().hex
             folder=Path(__file__).resolve().parent.parent/'session_logs'/('room_mapping_'+identifier)
             self.job={'id':identifier,'kind':'ROOM_MAPPING','map_session':state['bt_path'],'active':True,'status':'RUNNING',
