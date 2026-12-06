@@ -2,7 +2,7 @@
 
 Say: “Map the room and record the objects you find.”
 
-Default: hold the camera horizontal (0 degrees), capture once at the initial position, then choose safe viewpoints at least 1 metre apart with randomized arrival headings. Native planning validates each goal. Capture up to 5 pictures total (initial position counts), identify objects with the LLM, store observations and show each photo/detection list in chat. Stop earlier if no eligible viewpoints remain; this does not guarantee full room coverage.
+Default: hold the camera horizontal (0 degrees), capture once at the initial position, then choose safe viewpoints preferably 1 metre apart, with 0.75 metre frontier fallback with randomized arrival headings. Native planning validates each goal. Capture up to 5 pictures total (initial position counts), identify objects with the LLM, store observations and show each photo/detection list in chat. Stop earlier if no eligible viewpoints remain; this does not guarantee full room coverage.
 
 Try synchronized depth for 3 seconds at each capture. If unavailable, use a fresh RGB picture and record unlocalized observations with the capture pose. Only measured object positions receive exact SLAM object markers. Existing same-label spatial association reduces duplicate localized markers; it is not visual object re-identification. Database: `session_logs/room_maps.sqlite3`; photos and mission trace: `session_logs/room_mapping_<id>/`.
 

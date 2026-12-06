@@ -113,7 +113,7 @@
           "max": 20
         }
       },
-      "contract": "Autonomous bounded live-SLAM room mapping. Defaults: camera_elevation_degrees=0 (horizontal), max_viewpoints=5 including initial position. Set camera once and hold it during the mission. Take one picture per viewpoint; try depth for 3 seconds then use RGB-only recognition. Store observations without invented coordinates if depth is unavailable. Display each photo and detections in chat. Choose known-free viewpoints at least 1 metre apart with randomized headings validated by native planning. Return to initial position and heading, then restore arm. Retain valid pose, LiDAR, odometry, obstacle avoidance and reviewed clearance for the held arm pose. Cancellation must not initiate automatic return."
+      "contract": "Autonomous bounded live-SLAM room mapping. Defaults: camera_elevation_degrees=0 (horizontal), max_viewpoints=5 including initial position. Set camera once and hold it during the mission. Take one picture per viewpoint; try depth for 3 seconds then use RGB-only recognition. Store observations without invented coordinates if depth is unavailable. Display each photo and detections in chat. Choose known-free viewpoints preferably 1 metre apart, with 0.75 metre frontier fallback with randomized headings validated by native planning. Return to initial position and heading, then restore arm. Retain valid pose, LiDAR, odometry, obstacle avoidance and reviewed clearance for the held arm pose. Cancellation must not initiate automatic return."
     }
   }
 }

@@ -19,10 +19,10 @@ def validate_parameters(p):
     return dict(p)
 
 
-def candidates(snapshot, visited, failed, spacing=1.2):
+def candidates(snapshot, visited, failed, spacing=1.0):
     """Known-free standoff poses overlooking frontiers, separated from all visits.
 
-    Conservative circular footprint clearance, then native Nav2 route validation.
+    Prefer 1m spacing; allow 0.75m frontier steps. Native Nav2 validates clearance.
     Sampling is bounded; absence means no candidate under these rules, not proof
     that the entire physical room is mapped.
     """
@@ -39,7 +39,6 @@ def candidates(snapshot, visited, failed, spacing=1.2):
     for j in range(1,h-1):
         for i in range(1,w-1):
             if grid[j*w+i]==0 and any(grid[(j+dy)*w+i+dx]<0 for dx,dy in ((1,0),(-1,0),(0,1),(0,-1))):frontier.append((i,j))
-    if not frontier:return []
     # Bound frontier scoring without losing spatial distribution.
     frontier=frontier[::max(1,len(frontier)//2000)]
     result=[]
@@ -47,18 +46,21 @@ def candidates(snapshot, visited, failed, spacing=1.2):
         for i in range(radius,w-radius,stride):
             if grid[j*w+i]!=0:continue
             x,y=world(i,j)
-            if any(math.hypot(x-v['x'],y-v['y'])<spacing for v in visited):continue
+            separation=min(math.hypot(x-v['x'],y-v['y']) for v in visited)
+            if separation<.75:continue
             if any(math.hypot(x-v['x'],y-v['y'])<.5 for v in failed):continue
-            if any(grid[(j+dy)*w+i+dx]!=0 for dx,dy in offsets):continue
+            # Native planning validates footprint and route; do not reject
+            # usable poses with a second oversized circular footprint here.
             near=[f for f in frontier if (f[0]-i)**2+(f[1]-j)**2<=reach*reach]
-            if not near:continue
-            f=min(near,key=lambda f:(f[0]-i)**2+(f[1]-j)**2)
+            if separation<spacing and not near:continue
+            f=min(near,key=lambda f:(f[0]-i)**2+(f[1]-j)**2) if near else (i,j)
             fx,fy=world(*f);distance=math.hypot(x-visited[-1]['x'],y-visited[-1]['y'])
-            result.append({'x':x,'y':y,'yaw':math.atan2(fy-y,fx-x),'score':len(near)/(1+distance)})
-    result.sort(key=lambda p:-p['score'])
+            result.append({'x':x,'y':y,'yaw':math.atan2(fy-y,fx-x),'score':len(near)/(1+distance),'preferred':separation>=spacing})
+    result.sort(key=lambda p:(not p['preferred'],-p['score']))
     diverse=[]
     for p in result:
-        if all(math.hypot(p['x']-q['x'],p['y']-q['y'])>=.5 for q in diverse):diverse.append(p)
+        if sum(q['preferred']==p['preferred'] for q in diverse)>=12:continue
+        if all(math.hypot(p['x']-q['x'],p['y']-q['y'])>=.5 for q in diverse if q['preferred']==p['preferred']):diverse.append(p)
         if len(diverse)==24:break
     return [{k:p[k] for k in ('x','y','yaw')} for p in diverse]
 
@@ -177,7 +179,7 @@ class RoomMapper:
         (self.folder/(scene['id']+'.jpg')).write_bytes(self.o.frames[scene['id']])
         with self.o.lock:
             self.o.job['objects']=objects
-            self.o.job['captures'].append({'observation_id':scene['id'],'pan':heading,'tilt':angle,'objects':records,'recognition_errors':claims.get('rejected',[])})
+            self.o.job['captures'].append({'observation_id':scene['id'],'pan':heading,'tilt':angle,'pose':scene['pose'],'objects':records,'recognition_errors':claims.get('rejected',[])})
         self.event('ROOM_OBJECTS_RECORDED',heading_degrees=heading,objects=records)
     def run(self,p):
         self.session=self.o.job['map_session'];self.folder=Path(self.o.job['saved_directory']);self.folder.mkdir(parents=True,exist_ok=True)
@@ -191,14 +193,15 @@ class RoomMapper:
                 self.guard()
                 if time.monotonic()-self.o.started>=p['max_viewpoints']*300:result='EXPLORATION_TIME_LIMIT';break
                 actual={k:self.nav.state()['pose'][k] for k in ('x','y','yaw')}
-                if any(math.hypot(actual['x']-v['x'],actual['y']-v['y'])<1.0 for v in self.visited):raise ValueError('Measured viewpoint spacing is below 1 metre')
+                if any(math.hypot(actual['x']-v['x'],actual['y']-v['y'])<.75 for v in self.visited):raise ValueError('Measured viewpoint spacing is below 0.75 metres')
                 self.visited.append(actual);self.event('ROOM_VIEWPOINT_REACHED',index=index+1,goal=target)
                 self.capture(p['camera_elevation_degrees'],math.degrees(actual['yaw']))
                 snap=self.snapshot()
                 with self.o.lock:self.o.job['visited_viewpoints']=list(self.visited)
                 if index+1>=p['max_viewpoints']:break
                 choices=candidates(snap,self.visited,self.failed)
-                if not choices:result='NO_FURTHER_VIEWPOINTS_UNDER_SPACING_AND_CLEARANCE_RULES';break
+                if not choices:
+                    result='NO_FURTHER_VIEWPOINTS_UNDER_SPACING_AND_CLEARANCE_RULES';self.event('ROOM_EXPLORATION_ENDED',reason=result);break
                 target=None
                 for candidate in choices:
                     self.guard()
@@ -218,7 +221,11 @@ class RoomMapper:
                 self.a.stop_and_verify();self.guard()
                 if getattr(self,'arm_begun',False) and not getattr(self,'arm_verified',False):raise ValueError('Camera movement unverified; restore arm before returning')
                 if hasattr(self,'start'):
-                    self.event('ROOM_RETURN_TO_START',goal=self.start);self.travel(self.start);returned=True
+                    current=self.nav.state().get('pose')
+                    already=current and math.hypot(current['x']-self.start['x'],current['y']-self.start['y'])<=.15 and abs(math.atan2(math.sin(current['yaw']-self.start['yaw']),math.cos(current['yaw']-self.start['yaw'])))<=math.radians(8)
+                    self.event('ROOM_ALREADY_AT_START' if already else 'ROOM_RETURN_TO_START',goal=self.start)
+                    if not already:self.travel(self.start)
+                    returned=True
                     self.snapshot()
                 if getattr(self,'arm_verified',False):
                     self.guard();self.nav.call('arm_scan_restore',{});self.arm_verified=False

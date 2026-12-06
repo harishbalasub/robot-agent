@@ -68,9 +68,23 @@ class MappingTests(unittest.TestCase):
         s=self.snapshot();visited=[{'x':1,'y':1,'yaw':0}];choices=candidates(s,visited,[])
         self.assertTrue(choices)
         for q in choices:
-            self.assertGreaterEqual(math.hypot(q['x']-1,q['y']-1),1)
+            self.assertGreaterEqual(math.hypot(q['x']-1,q['y']-1),.75)
             self.assertEqual(s['data'][int(q['y']/.1)*60+int(q['x']/.1)],0)
-        self.assertEqual(candidates({**s,'data':[0]*3600},visited,[]),[])
+        self.assertTrue(candidates({**s,'data':[0]*3600},visited,[]))
+    def test_shorter_frontier_viewpoints_are_fallbacks(self):
+        s=self.snapshot();visited=[{'x':3,'y':3,'yaw':0}]
+        points=candidates(s,visited,[])
+        self.assertTrue(points)
+        # In a compact known-free patch, only 0.75--1m centres fit.
+        s['data']=[-1]*3600
+        for y in range(20,41):
+            for x in range(20,41):s['data'][y*60+x]=0
+        points=candidates(s,visited,[])
+        distances=[math.hypot(p['x']-3,p['y']-3) for p in points]
+        self.assertTrue(any(.75<=d<1 for d in distances))
+        tiers=[d>=1 for d in distances]
+        self.assertEqual(tiers,sorted(tiers,reverse=True))
+
     def test_parameter_limits(self):
         self.assertEqual(validate_parameters({'camera_elevation_degrees':60,'max_viewpoints':5})['max_viewpoints'],5)
         for count in (0,1.5,21,True):

@@ -341,7 +341,7 @@
       "parameters": {
         "camera_elevation_degrees": "Absolute angle above horizon, default 0, range 0\u201375; rejected if unreachable",
         "max_viewpoints": "Integer 1\u201320, default 5, includes initial viewpoint",
-        "spacing": "At least 1 m between viewpoint centres",
+        "spacing": "Prefer 1 m between viewpoint centres; allow 0.75 m toward unexplored space",
         "headings": "One capture per viewpoint; randomized heading at each new viewpoint"
       },
       "outputs": [
