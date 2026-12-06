@@ -1,6 +1,6 @@
 import json, math, tempfile, unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, Mock
 from .room_mapping import candidates, validate_parameters, ObjectMemory, RoomMapper
 
 class MappingTests(unittest.TestCase):
@@ -9,6 +9,44 @@ class MappingTests(unittest.TestCase):
         for y in range(5,55):
             for x in range(5,55):data[y*w+x]=0
         return {'map':{'width':w,'height':h,'resolution':r,'origin':[0,0,0]},'data':data,'footprint_radius':.25}
+    def test_mapping_guard_does_not_require_depth(self):
+        import time, threading
+        from types import SimpleNamespace
+        from .search_gateway import SearchAdapter
+        nav=Mock();nav.state.return_value={'connection_age_seconds':.1,'pose':{'x':0,'y':0,'yaw':0},
+            'scan_age_seconds':.1,'odom_age_seconds':.1,'footprint_verified':True,
+            'obstacle_avoidance_enabled':True,'rgbd':{'ready':False,'motion_ready':False}}
+        owner=SimpleNamespace(navigation=nav,cancel_event=threading.Event(),heartbeat=time.monotonic(),
+            started=time.monotonic(),job={'kind':'ROOM_MAPPING','spec':{'timeout_seconds':60}})
+        SearchAdapter(owner).check_safety()
+
+    def test_optional_depth_capture(self):
+        mapper=object.__new__(RoomMapper);mapper.nav=Mock();mapper.o=Mock();mapper.guard=Mock();mapper.event=Mock()
+        scene={'id':'rgb','jpeg':'encoded','pose':{'x':1,'y':2,'yaw':0},'map_id':'m','image_stamp':123,'depth_available':False}
+        mapper.nav.call.side_effect=[ValueError('No synchronized RGB-D'),ValueError('No synchronized RGB-D'),scene]
+        with patch('robot_control.room_mapping.time.monotonic',side_effect=[0,1,4]),patch('robot_control.room_mapping.time.sleep'):
+            got=mapper.observe_inventory()
+        self.assertEqual(got,scene)
+        self.assertEqual(mapper.nav.call.call_args.args[0],'room_rgb_snapshot')
+        mapper.o.frame.assert_called_once_with('rgb','encoded')
+        calls=mapper.nav.call.call_count
+        records=mapper.inventory_records(got,{'objects':[{'label':'chair','bbox':[0,0,1,1],'confidence':.9}]})
+        self.assertFalse(records[0]['localized']);self.assertNotIn('point',records[0])
+        self.assertEqual(records[0]['observed_from'],scene['pose']);self.assertEqual(mapper.nav.call.call_count,calls)
+
+    def test_depth_capture_retains_grounding(self):
+        mapper=object.__new__(RoomMapper);mapper.nav=Mock();mapper.o=Mock();mapper.guard=Mock();mapper.event=Mock()
+        mapper.nav.call.return_value={'id':'depth','jpeg':'encoded'}
+        scene=mapper.observe_inventory();self.assertTrue(scene['depth_available'])
+        mapper.nav.call.return_value={'objects':[{'localized':True,'point':[1,2,3]}]}
+        records=mapper.inventory_records(scene,{'objects':[{'label':'chair'}]})
+        self.assertTrue(records[0]['localized'])
+
+    def test_stop_prevents_rgb_fallback(self):
+        mapper=object.__new__(RoomMapper);mapper.nav=Mock();mapper.o=Mock();mapper.guard=Mock(side_effect=ValueError('Search cancelled'));mapper.event=Mock()
+        with self.assertRaisesRegex(ValueError,'cancelled'):mapper.observe_inventory()
+        mapper.nav.call.assert_not_called()
+
     def test_frontier_spacing_and_clearance(self):
         s=self.snapshot();visited=[{'x':1,'y':1,'yaw':0}];choices=candidates(s,visited,[])
         self.assertTrue(choices)

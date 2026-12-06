@@ -462,6 +462,9 @@ def main():
                     elif command=='scene_snapshot':
                         if state['active'] or nav_pending[0]:raise ValueError('Stop before observing the search scene')
                         current=ready();scene=observer.snapshot(current,state['map']['id']);arm.verify_capture(scene['image_stamp']);reply(identifier,scene)
+                    elif command=='room_rgb_snapshot':
+                        arm_stationary();scene=observer.rgb_snapshot(ready(),state['map']['id'])
+                        arm.verify_capture(scene['image_stamp']);reply(identifier,scene)
                     elif command=='ground_inventory':
                         arm_stationary();records=observer.inventory(request['observation_id'],request['objects'],ready());
                         for record in records:arm.verify_capture(record['image_stamp'])

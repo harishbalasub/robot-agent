@@ -68,6 +68,9 @@ class SearchAdapter:
             if update_gap_announced:o.event({'type':'ROBOT_UPDATES_RECOVERED','reason':'Fresh robot state and localization received'})
             if not s.get('footprint_verified'):raise SearchStopped('Robot footprint is not acknowledged by both navigation costmaps')
             if not s.get('obstacle_avoidance_enabled',s.get('depth_obstacles_enabled')):raise SearchStopped('Navigation obstacle avoidance is not enabled')
+            # Room inventory uses optional depth; native travel still requires
+            # the pose, LiDAR, odometry and obstacle checks above.
+            if o.job.get('kind')=='ROOM_MAPPING':return
             if s.get('rgbd',{}).get('motion_ready' if s.get('active') or s.get('navigation_pending') else 'ready'):
                 if announced:o.event({'type':'SENSING_RECOVERED','reason':'Fresh synchronized RGB-D pair available; resuming stationary verification'})
                 return

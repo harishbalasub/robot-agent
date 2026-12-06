@@ -78,6 +78,16 @@ class RGBDSearchObserver:
         try:self.synchronized_pair(require_transform=True);paired=True
         except ValueError:paired=False
         return {'ready':paired and 'info' in ages,'motion_ready':all(k in ages and ages[k]<1.5 for k in ('rgb','cloud')) and 'info' in ages,'ages_seconds':ages,'synchronized_pair':paired,'mode':'RGB_POINTCLOUD_TF_PROJECTION'}
+    def rgb_snapshot(self,pose,map_id):
+        entry=self.messages.get('rgb')
+        if not entry or time.monotonic()-entry[1]>1.5:raise ValueError('No fresh RGB image available')
+        rgb=entry[0];stamp=rgb.header.stamp.sec+rgb.header.stamp.nanosec*1e-9
+        image=self.bridge.imgmsg_to_cv2(rgb,'bgr8');h,w=image.shape[:2]
+        ok,jpeg=cv2.imencode('.jpg',image,[cv2.IMWRITE_JPEG_QUALITY,82])
+        if not ok:raise ValueError('Could not encode robot camera observation')
+        return {'id':uuid.uuid4().hex,'jpeg':base64.b64encode(jpeg).decode(),'pose':dict(pose),
+                'map_id':map_id,'image_stamp':stamp,'width':w,'height':h,'depth_available':False,
+                'projection':'RGB_ONLY_UNLOCALIZED'}
     def snapshot(self,pose,map_id):
         if not self.health()['ready']:raise ValueError('No fresh synchronized RGB-D pair; check camera topics and timestamps')
         rgb,cloud,delta=self.synchronized_pair(require_transform=True);info=self.messages['info'][0]

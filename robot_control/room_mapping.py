@@ -130,14 +130,40 @@ class RoomMapper:
             self.travel(g,True)
         raise ValueError('Room camera heading could not be reached within bounded turns')
 
+    def observe_inventory(self):
+        deadline=time.monotonic()+3
+        self.event('ROOM_WAITING_FOR_DEPTH',seconds=3)
+        while True:
+            self.guard()
+            try:
+                scene=self.nav.call('scene_snapshot',{});scene['depth_available']=True;break
+            except ValueError as error:
+                depth_reason=str(error)
+                if time.monotonic()>=deadline:
+                    self.guard();scene=self.nav.call('room_rgb_snapshot',{})
+                    self.event('ROOM_RGB_ONLY_CAPTURE',reason=depth_reason,policy='CONTINUE_WITHOUT_OBJECT_COORDINATES');break
+                time.sleep(.15)
+        self.o.frame(scene['id'],scene['jpeg']);return scene
+
+    def inventory_records(self,scene,claims):
+        if not claims['objects']:return []
+        reason='Depth unavailable after 3-second attempt'
+        if scene.get('depth_available'):
+            try:return self.nav.call('ground_inventory',{'observation_id':scene['id'],'objects':claims['objects']})['objects']
+            except ValueError as error:
+                reason=str(error);self.event('ROOM_DEPTH_GROUNDING_UNAVAILABLE',reason=reason)
+        return [{**obj,'localized':False,'reason':reason,'observation_id':scene['id'],
+                 'image_stamp':scene['image_stamp'],'observed_from':scene['pose'],
+                 'map_id':scene['map_id']} for obj in claims['objects']]
+
     def capture(self,angle,heading):
         self.guard();self.a.stop_and_verify();begun=False;motion_verified=False
         try:
             result=self.nav.call('arm_scan_begin',{'elevation_degrees':angle});begun=True
             self.event('ROOM_CAMERA_POSE',**result)
             self.nav.call('arm_scan_next',{});motion_verified=True;self.a.wait(.35)
-            scene=self.a.observe();claims=self.o.vision(scene,self.guard,inventory=True)
-            records=self.nav.call('ground_inventory',{'observation_id':scene['id'],'objects':claims['objects']})['objects'] if claims['objects'] else []
+            scene=self.observe_inventory();claims=self.o.vision(scene,self.guard,inventory=True)
+            records=self.inventory_records(scene,claims)
             objects=self.memory.record(self.session,scene['id'],records)
             folder=self.folder; (folder/(scene['id']+'.jpg')).write_bytes(self.o.frames[scene['id']])
             with self.o.lock:

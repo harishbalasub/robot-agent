@@ -74,3 +74,7 @@ the new worksheet and UI adapter. No separate installation is needed for SQLite.
 `python3 -m unittest robot_control.test_room_mapping robot_control.test_arm_scan robot_control.test_object_inventory robot_control.test_search_interfaces`
 
 Also run the existing Node mission-planner, mission-UI and search-UI tests.
+
+### Optional depth during inventory
+
+At each camera pose, MAP_ROOM attempts a synchronized RGB-D capture for 3 seconds. If unavailable, it uses a fresh RGB image for LLM recognition and continues. Unlocalized detections retain their photo, capture pose, timestamp and map ID in observations; they do not receive invented object coordinates or exact object markers. Depth grounding failures also preserve detections as unlocalized. Navigation still requires pose, LiDAR, odometry and obstacle avoidance. Other search and manipulation skills keep their existing RGB-D requirements.
