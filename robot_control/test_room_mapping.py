@@ -1,0 +1,75 @@
+import json, math, tempfile, unittest
+from pathlib import Path
+from unittest.mock import patch
+from .room_mapping import candidates, validate_parameters, ObjectMemory, RoomMapper
+
+class MappingTests(unittest.TestCase):
+    def snapshot(self):
+        w=h=60;r=.1;data=[-1]*(w*h)
+        for y in range(5,55):
+            for x in range(5,55):data[y*w+x]=0
+        return {'map':{'width':w,'height':h,'resolution':r,'origin':[0,0,0]},'data':data,'footprint_radius':.25}
+    def test_frontier_spacing_and_clearance(self):
+        s=self.snapshot();visited=[{'x':1,'y':1,'yaw':0}];choices=candidates(s,visited,[])
+        self.assertTrue(choices)
+        for q in choices:
+            self.assertGreaterEqual(math.hypot(q['x']-1,q['y']-1),1)
+            self.assertEqual(s['data'][int(q['y']/.1)*60+int(q['x']/.1)],0)
+        self.assertEqual(candidates({**s,'data':[0]*3600},visited,[]),[])
+    def test_parameter_limits(self):
+        self.assertEqual(validate_parameters({'camera_elevation_degrees':60,'max_viewpoints':5})['max_viewpoints'],5)
+        for count in (0,1.5,21,True):
+            with self.assertRaises(ValueError):validate_parameters({'camera_elevation_degrees':60,'max_viewpoints':count})
+        with self.assertRaises(ValueError):validate_parameters({'camera_elevation_degrees':float('nan'),'max_viewpoints':5})
+    def test_persistent_dedup_and_map_isolation(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'memory.sqlite3';m=ObjectMemory(path)
+            def rec(x):return {'label':'Red Cube','localized':True,'point':[x,0,0]}
+            a=m.record('map1','a',[rec(1)])[0]
+            b=m.record('map1','b',[rec(1.05)])
+            self.assertEqual(len(b),1);self.assertEqual(b[0]['object_id'],a['object_id'])
+            self.assertEqual(len(m.record('map1','c',[rec(1.05),rec(1.2)])),2)
+            c=m.record('map2','d',[rec(1)])[0];self.assertNotEqual(a['object_id'],c['object_id'])
+            m.record('map1','e',[{'label':'chair','localized':False}]);m.close()
+            m=ObjectMemory(path);self.assertEqual(len(m.record('map1','f',[])),2);m.close()
+    def test_rotation_segments_and_capture_sequence(self):
+        import threading,time
+        class Nav:
+            pose={'x':0,'y':0,'yaw':0}
+            def state(self):return {'pose':dict(self.pose),'bt_path':'map1','arm_scan_active':False}
+            def call(self,*args):return {}
+        class Adapter:
+            def check_safety(self):pass
+            def stop_and_verify(self):pass
+            def plan(self,g):return {}
+        class Owner:
+            def event(self,e):self.job['events'].append(e)
+        with tempfile.TemporaryDirectory() as d:
+            o=Owner();o.lock=threading.RLock();o.navigation=Nav();o.started=time.monotonic();o.job={'map_session':'map1','saved_directory':d,'events':[]};a=Adapter()
+            m=RoomMapper(o,a,Path(d)/'db');turns=[];captures=[];travels=[]
+            def travel(g,rotation=False):
+                if rotation:turns.append(abs(math.atan2(math.sin(g['yaw']-o.navigation.pose['yaw']),math.cos(g['yaw']-o.navigation.pose['yaw']))))
+                travels.append(g);o.navigation.pose=dict(g)
+            m.travel=travel;m.snapshot=self.snapshot;m.capture=lambda angle,heading:captures.append((angle,heading))
+            m.run({'camera_elevation_degrees':60,'max_viewpoints':1})
+            self.assertEqual(captures,[(60,0),(60,-90),(60,90)])
+            self.assertTrue(all(v<=math.radians(40)+1e-9 for v in turns))
+            self.assertEqual(travels[-1],{'x':0,'y':0,'yaw':0})
+            self.assertTrue(o.job['outcome']['returned_to_start']);self.assertEqual(o.job['status'],'SUCCEEDED')
+    def test_cancel_never_initiates_return(self):
+        import threading,time
+        class Nav:
+            def state(self):return {'bt_path':'map','pose':{'x':0,'y':0,'yaw':0}}
+            def call(self,*a):return {}
+        class Adapter:
+            def check_safety(self):raise ValueError('Search cancelled')
+            def stop_and_verify(self):pass
+        class Owner:
+            def event(self,e):pass
+        with tempfile.TemporaryDirectory() as d:
+            o=Owner();o.navigation=Nav();o.lock=threading.RLock();o.started=time.monotonic();o.job={'map_session':'map','saved_directory':d}
+            m=RoomMapper(o,Adapter(),Path(d)/'db');m.travel=lambda *a: self.fail('motion after cancel')
+            m.run({'camera_elevation_degrees':60,'max_viewpoints':5})
+            self.assertFalse(o.job['outcome']['returned_to_start']);self.assertEqual(o.job['status'],'NEEDS_HELP')
+
+if __name__=='__main__':unittest.main()

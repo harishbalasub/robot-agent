@@ -443,9 +443,13 @@ def main():
                         if not search_mode['enabled']:raise ValueError('Arm scanning requires an active search')
                         rgb=observer.messages.get('rgb')
                         if not rgb:raise ValueError('Robot camera unavailable')
-                        reply(identifier,arm.begin(rgb[0].header.frame_id))
+                        reply(identifier,arm.begin(rgb[0].header.frame_id,request.get('elevation_degrees')))
                     elif command=='arm_scan_next':reply(identifier,arm.move())
                     elif command=='arm_scan_restore':reply(identifier,arm.move(restore=True))
+                    elif command=='mapping_snapshot':
+                        ready()
+                        if not grid[0] or not state['map']:raise ValueError('Live map unavailable')
+                        reply(identifier,{'map':state['map'],'data':grid[0],'footprint_radius':max(math.hypot(*p) for p in cfg['footprint'])})
                     elif command=='scene_snapshot':
                         if state['active'] or nav_pending[0]:raise ValueError('Stop before observing the search scene')
                         current=ready();scene=observer.snapshot(current,state['map']['id']);arm.verify_capture(scene['image_stamp']);reply(identifier,scene)

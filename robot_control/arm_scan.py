@@ -40,7 +40,7 @@ class ArmScanDriver:
         for i,pulse in actual.items():
             angle=math.radians((500-pulse)*.24)
             if abs(self.joints.get('joint'+str(i),float('inf'))-angle)>math.radians(3):raise ValueError('Camera transform disagrees with measured joint '+str(i))
-    def begin(self,camera_frame):
+    def begin(self,camera_frame,elevation_degrees=None):
         import numpy as np,rclpy
         from rgbd_search_observer import quaternion_matrix
         if self.initial is not None:raise ValueError('Restore the previous arm scan before starting another')
@@ -50,6 +50,22 @@ class ArmScanDriver:
         wrist=self.tf.lookup_transform('base_link','link4',rclpy.time.Time()).transform
         forward=quaternion_matrix(cam.rotation)@np.array([0.,0.,1.]);axis=quaternion_matrix(wrist.rotation)@np.array([0.,1.,0.])
         elevation=lambda v:math.degrees(math.atan2(v[2],math.hypot(v[0],v[1])))
+        self.camera_frame=camera_frame;self.requested_elevation=elevation_degrees
+        if elevation_degrees is not None:
+            if type(elevation_degrees) not in (float,int) or not math.isfinite(elevation_degrees) or not 0<=elevation_degrees<=75:raise ValueError('Invalid absolute camera elevation')
+            # Search calibrated wrist rotation, not an assumed servo/horizon offset.
+            options=[]
+            for pulse in range(20,981):
+                a=math.radians(-(pulse-actual[4])*.24)
+                v=forward*math.cos(a)+np.cross(axis,forward)*math.sin(a)+axis*np.dot(axis,forward)*(1-math.cos(a))
+                if v[0]<=0:continue  # Do not flip the camera behind the chassis.
+                error=abs(elevation(v)-elevation_degrees)
+                if error<=1:options.append((abs(pulse-actual[4]),error,pulse))
+            if not options:raise ValueError('Requested camera elevation is unreachable from current arm pose')
+            target=dict(actual);target[4]=min(options)[2]
+            if self.publisher.get_subscription_count()==0:raise ValueError('No arm controller subscriber')
+            self.initial=actual;self.plan=[target];self.index=0
+            return {'initial_pulses':actual,'camera_elevation_degrees':elevation_degrees,'reference':'above base_link horizon','target_pulses':target}
         candidates=[]
         for sign in (1,-1):
             a=math.radians(-sign*20);v=forward*math.cos(a)+np.cross(axis,forward)*math.sin(a)+axis*np.dot(axis,forward)*(1-math.cos(a))
@@ -83,6 +99,13 @@ class ArmScanDriver:
         actual=self.read()
         if any(abs(actual[i]-target[i])>10 for i in range(1,6)):raise ValueError('Arm did not reach its measured scan pose; capture blocked')
         self.check_tf_joints(actual)
+        if not restore and getattr(self,'requested_elevation',None) is not None:
+            import numpy as np
+            from rgbd_search_observer import quaternion_matrix
+            cam=self.tf.lookup_transform('base_link',self.camera_frame,rclpy.time.Time()).transform
+            v=quaternion_matrix(cam.rotation)@np.array([0.,0.,1.])
+            measured=math.degrees(math.atan2(v[2],math.hypot(v[0],v[1])))
+            if abs(measured-self.requested_elevation)>3:raise ValueError('Measured camera elevation does not match requested horizon angle')
         self.settled_after=self.node.get_clock().now().nanoseconds/1e9
         if restore:self.initial=None;self.plan=None
         else:self.index+=1

@@ -1,0 +1,203 @@
+"""Bounded room exploration and persistent, map-scoped object memory.
+
+No language interpretation or ROS dependencies. Motion is delegated to the
+existing navigation adapter; unknown map cells are never travel destinations.
+"""
+import json, math, re, sqlite3, time, uuid
+from pathlib import Path
+
+
+def validate_parameters(p):
+    if set(p) != {'camera_elevation_degrees', 'max_viewpoints'}:
+        raise ValueError('Specify camera_elevation_degrees and max_viewpoints')
+    angle, count = p['camera_elevation_degrees'], p['max_viewpoints']
+    if type(angle) not in (int, float) or not math.isfinite(angle) or not 0 <= angle <= 75:
+        raise ValueError('Camera elevation must be 0–75 degrees above the horizon')
+    if type(count) is not int or not 1 <= count <= 20:
+        raise ValueError('Viewpoint count must be an integer from 1 to 20 (includes start)')
+    return dict(p)
+
+
+def candidates(snapshot, visited, failed, spacing=1.2):
+    """Known-free standoff poses overlooking frontiers, separated from all visits.
+
+    Conservative circular footprint clearance, then native Nav2 route validation.
+    Sampling is bounded; absence means no candidate under these rules, not proof
+    that the entire physical room is mapped.
+    """
+    m, grid = snapshot['map'], snapshot['data']
+    w, h, r = m['width'], m['height'], m['resolution']
+    ox, oy, yaw = m['origin']; c, s = math.cos(yaw), math.sin(yaw)
+    radius = math.ceil((snapshot.get('footprint_radius', .26) + .08) / r)
+    stride = max(1, round(.25 / r)); reach = max(radius + 1, round(1.5 / r))
+    def world(i,j):
+        x,y=(i+.5)*r,(j+.5)*r
+        return ox+c*x-s*y,oy+s*x+c*y
+    offsets=[(dx,dy) for dy in range(-radius,radius+1) for dx in range(-radius,radius+1) if dx*dx+dy*dy<=radius*radius]
+    frontier=[]
+    for j in range(1,h-1):
+        for i in range(1,w-1):
+            if grid[j*w+i]==0 and any(grid[(j+dy)*w+i+dx]<0 for dx,dy in ((1,0),(-1,0),(0,1),(0,-1))):frontier.append((i,j))
+    if not frontier:return []
+    # Bound frontier scoring without losing spatial distribution.
+    frontier=frontier[::max(1,len(frontier)//2000)]
+    result=[]
+    for j in range(radius,h-radius,stride):
+        for i in range(radius,w-radius,stride):
+            if grid[j*w+i]!=0:continue
+            x,y=world(i,j)
+            if any(math.hypot(x-v['x'],y-v['y'])<spacing for v in visited):continue
+            if any(math.hypot(x-v['x'],y-v['y'])<.5 for v in failed):continue
+            if any(grid[(j+dy)*w+i+dx]!=0 for dx,dy in offsets):continue
+            near=[f for f in frontier if (f[0]-i)**2+(f[1]-j)**2<=reach*reach]
+            if not near:continue
+            f=min(near,key=lambda f:(f[0]-i)**2+(f[1]-j)**2)
+            fx,fy=world(*f);distance=math.hypot(x-visited[-1]['x'],y-visited[-1]['y'])
+            result.append({'x':x,'y':y,'yaw':math.atan2(fy-y,fx-x),'score':len(near)/(1+distance)})
+    result.sort(key=lambda p:-p['score'])
+    diverse=[]
+    for p in result:
+        if all(math.hypot(p['x']-q['x'],p['y']-q['y'])>=.5 for q in diverse):diverse.append(p)
+        if len(diverse)==24:break
+    return [{k:p[k] for k in ('x','y','yaw')} for p in diverse]
+
+
+class ObjectMemory:
+    """Persistent observations and conservative same-label spatial association.
+
+    Coordinates are valid only in the map session that produced them. Nearby
+    same-label objects in the *same capture* keep separate identities.
+    """
+    def __init__(self,path):
+        Path(path).parent.mkdir(parents=True,exist_ok=True)
+        self.db=sqlite3.connect(path)
+        self.db.executescript('''CREATE TABLE IF NOT EXISTS maps
+          (session TEXT PRIMARY KEY, updated REAL, snapshot TEXT);
+          CREATE TABLE IF NOT EXISTS objects
+          (id TEXT PRIMARY KEY, session TEXT, label TEXT, point TEXT, last_seen REAL, record TEXT);
+          CREATE TABLE IF NOT EXISTS observations
+          (id INTEGER PRIMARY KEY, session TEXT, capture TEXT, object_id TEXT, time REAL, record TEXT);''')
+    def save_map(self,session,snapshot):
+        self.db.execute('INSERT OR REPLACE INTO maps VALUES (?,?,?)',(session,time.time(),json.dumps(snapshot)));self.db.commit()
+    def record(self,session,capture,records):
+        used=set()
+        for rec in records:
+            label=re.sub(r'[^a-z0-9 ]','',rec.get('label','').lower());label=' '.join(label.split())
+            point=rec.get('point');valid=rec.get('localized') and isinstance(point,list) and len(point)==3 and all(type(v) in (int,float) and math.isfinite(v) for v in point)
+            identifier=None;stamp=time.time()
+            if valid:
+                rows=self.db.execute('SELECT id,point FROM objects WHERE session=? AND label=?',(session,label)).fetchall()
+                close=[(math.dist(point,json.loads(q)),i) for i,q in rows if i not in used and math.dist(point,json.loads(q))<=.3]
+                identifier=min(close)[1] if close else uuid.uuid4().hex
+                used.add(identifier);rec={**rec,'object_id':identifier,'last_seen':stamp}
+                self.db.execute('INSERT OR REPLACE INTO objects VALUES (?,?,?,?,?,?)',(identifier,session,label,json.dumps(point),stamp,json.dumps(rec)))
+            self.db.execute('INSERT INTO observations(session,capture,object_id,time,record) VALUES (?,?,?,?,?)',(session,capture,identifier,stamp,json.dumps(rec)))
+        self.db.commit()
+        return [json.loads(row[0]) for row in self.db.execute('SELECT record FROM objects WHERE session=?',(session,))]
+    def close(self):self.db.close()
+
+
+class RoomMapper:
+    def __init__(self,owner,adapter,memory_path):
+        self.o,self.a,self.nav=owner,adapter,owner.navigation
+        self.memory=ObjectMemory(memory_path);self.visited=[];self.failed=[]
+    def event(self,kind,**fields):self.o.event({'type':kind,**fields})
+    def guard(self):
+        self.a.check_safety()
+        if self.nav.state().get('bt_path')!=self.session:raise ValueError('Map session changed; old coordinates cannot be reused')
+    def snapshot(self):
+        self.guard();s=self.nav.call('mapping_snapshot',{});self.memory.save_map(self.session,s);return s
+    def travel(self,g,rotation=False):
+        self.guard()
+        plan=self.a.plan_rotation(g) if rotation else self.a.plan(g)
+        self.a.navigate(g,plan,None,None,'AUTO')
+        # Independently confirm this skill's arrival tolerance, including heading.
+        from .navigation_contract import verified_action_arrival
+        deadline=time.monotonic()+3
+        while time.monotonic()<deadline:
+            self.guard();state=self.nav.state()
+            if verified_action_arrival(state,g,state.get('action_id'),.15,8):return
+            self.nav.call('heartbeat',{});time.sleep(.15)
+        raise ValueError('Room mapping arrival is outside 15 cm / 8 degree tolerance')
+    def turn_to(self,yaw):
+        # Reuse the existing <=45-degree swept-footprint rotation contract.
+        for _ in range(12):
+            self.guard();pose=self.nav.state()['pose']
+            delta=math.atan2(math.sin(yaw-pose['yaw']),math.cos(yaw-pose['yaw']))
+            if abs(delta)<=math.radians(8):return
+            step=max(-math.radians(40),min(math.radians(40),delta))
+            g={'x':pose['x'],'y':pose['y'],'yaw':math.atan2(math.sin(pose['yaw']+step),math.cos(pose['yaw']+step))}
+            self.travel(g,True)
+        raise ValueError('Room camera heading could not be reached within bounded turns')
+
+    def capture(self,angle,heading):
+        self.guard();self.a.stop_and_verify();begun=False;motion_verified=False
+        try:
+            result=self.nav.call('arm_scan_begin',{'elevation_degrees':angle});begun=True
+            self.event('ROOM_CAMERA_POSE',**result)
+            self.nav.call('arm_scan_next',{});motion_verified=True;self.a.wait(.35)
+            scene=self.a.observe();claims=self.o.vision(scene,self.guard,inventory=True)
+            records=self.nav.call('ground_inventory',{'observation_id':scene['id'],'objects':claims['objects']})['objects'] if claims['objects'] else []
+            objects=self.memory.record(self.session,scene['id'],records)
+            folder=self.folder; (folder/(scene['id']+'.jpg')).write_bytes(self.o.frames[scene['id']])
+            with self.o.lock:
+                self.o.job['objects']=objects
+                self.o.job['captures'].append({'observation_id':scene['id'],'pan':heading,'tilt':angle,'objects':records,'recognition_errors':claims.get('rejected',[])})
+            self.event('ROOM_OBJECTS_RECORDED',heading_degrees=heading,objects=records)
+        finally:
+            if begun:
+                # Never start an automatic arm movement after cancellation/lease loss.
+                self.guard()
+                if not motion_verified:raise ValueError('Camera movement unverified; inspect and restore arm before navigation')
+                self.nav.call('arm_scan_restore',{})
+    def run(self,p):
+        self.session=self.o.job['map_session'];self.folder=Path(self.o.job['saved_directory']);self.folder.mkdir(parents=True,exist_ok=True)
+        result='VIEWPOINT_LIMIT_REACHED';failure=None;returned=False
+        try:
+            self.guard();self.a.stop_and_verify();self.start={k:self.nav.state()['pose'][k] for k in ('x','y','yaw')}
+            with self.o.lock:self.o.job['start_pose']=self.start
+            target=self.start
+            for index in range(p['max_viewpoints']):
+                self.guard()
+                if time.monotonic()-self.o.started>=p['max_viewpoints']*300:result='EXPLORATION_TIME_LIMIT';break
+                actual={k:self.nav.state()['pose'][k] for k in ('x','y','yaw')}
+                if any(math.hypot(actual['x']-v['x'],actual['y']-v['y'])<1.0 for v in self.visited):raise ValueError('Measured viewpoint spacing is below 1 metre')
+                self.visited.append(actual);self.event('ROOM_VIEWPOINT_REACHED',index=index+1,goal=target)
+                for heading in (0,-90,90):
+                    self.guard();pose=self.nav.state()['pose'];yaw=target['yaw']+math.radians(heading)
+                    g={'x':pose['x'],'y':pose['y'],'yaw':math.atan2(math.sin(yaw),math.cos(yaw))}
+                    self.turn_to(g['yaw'])
+                    self.capture(p['camera_elevation_degrees'],heading)
+                snap=self.snapshot()
+                with self.o.lock:self.o.job['visited_viewpoints']=list(self.visited)
+                if index+1>=p['max_viewpoints']:break
+                choices=candidates(snap,self.visited,self.failed)
+                if not choices:result='NO_FURTHER_VIEWPOINTS_UNDER_SPACING_AND_CLEARANCE_RULES';break
+                target=None
+                for candidate in choices:
+                    self.guard()
+                    try:self.a.plan(candidate)
+                    except ValueError as error:
+                        self.failed.append(candidate);self.event('ROOM_CANDIDATE_REJECTED',goal=candidate,reason=str(error));continue
+                    target=candidate;break
+                if target is None:result='NO_REACHABLE_CANDIDATES';break
+                self.event('ROOM_VIEWPOINT_SELECTED',goal=target)
+                self.travel(target)
+        except Exception as error:failure=str(error)
+        finally:
+            # Return on normal completion and recoverable failure only. User stop,
+            # lost heartbeat, active arm or unavailable sensing must not cause motion.
+            try:
+                self.a.stop_and_verify();self.guard()
+                if self.nav.state().get('arm_scan_active'):raise ValueError('Restore camera arm before returning')
+                if hasattr(self,'start'):
+                    self.event('ROOM_RETURN_TO_START',goal=self.start);self.travel(self.start);returned=True
+                    self.snapshot()
+            except Exception as error:failure=(failure+'; ' if failure else '')+'Return not completed: '+str(error)
+            try:self.a.stop_and_verify();self.nav.call('search_mode',{'enabled':False})
+            except Exception:pass
+            with self.o.lock:
+                self.o.job.update(active=False,status='NEEDS_HELP' if failure else 'SUCCEEDED',vision_request=None,
+                    outcome={'reason':failure or result,'returned_to_start':returned,'viewpoints':len(self.visited),'coverage':'BOUNDED_EXPLORATION_NOT_FULL_ROOM_GUARANTEE'})
+                (self.folder/'mission.json').write_text(json.dumps(self.o.job,indent=2))
+            self.memory.close()

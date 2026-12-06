@@ -332,6 +332,25 @@
         "Init pose verified"
       ],
       "requires": "Stationary base, arm at init, empty gripper, reviewed arm and overhead clearance"
+    },
+    {
+      "name": "MAP_ROOM",
+      "robot": "ROSOrin Pro",
+      "description": "Explore known-free viewpoints, capture three camera headings, identify and localize objects, save map-scoped object memory, then return to start.",
+      "availability": "Worksheet mission; requires updated gateway and robot adapter, live SLAM, empty camera arm and clearance review. Physical commissioning required.",
+      "parameters": {
+        "camera_elevation_degrees": "Absolute angle above horizon, default 60, range 0\u201375; rejected if unreachable",
+        "max_viewpoints": "Integer 1\u201320, default 5, includes initial viewpoint",
+        "spacing": "At least 1 m between viewpoint centres",
+        "headings": "0\u00b0, -90\u00b0, +90\u00b0 relative to arrival heading"
+      },
+      "outputs": [
+        "Map snapshots and object observations in SQLite",
+        "Same-label spatial object association within map session",
+        "Three captures per visited viewpoint",
+        "Verified return within 15 cm / 8\u00b0 or explicit needs-help",
+        "Bounded coverage outcome, not guaranteed full-room coverage"
+      ]
     }
   ],
   "description": "Implemented ROSOrin Pro capabilities. Availability distinguishes behavior-tree actions, standalone commands and recovery helpers; catalog entries do not enable arbitrary tree composition."
