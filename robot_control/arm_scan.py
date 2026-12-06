@@ -1,5 +1,5 @@
 """Measured stationary camera sweep. No ROS imports until the driver is created."""
-import math,time
+import math,time,threading
 
 OFFSETS=((0,20),(30,20),(-30,20)) # positive pan means left, positive tilt means up
 
@@ -13,14 +13,16 @@ def targets(initial,tilt_sign=1):
     return result
 
 class ArmScanDriver:
-    def __init__(self,node,tf,stationary):
+    def __init__(self,node,tf,stationary,feedback_node=None):
         from ros_robot_controller_msgs.srv import GetBusServoState
         from servo_controller_msgs.msg import ServosPosition
         from sensor_msgs.msg import JointState
         self.node=node;self.tf=tf;self.stationary=stationary;self.initial=None;self.plan=None;self.index=0;self.joints=None;self.joint_time=0.;self.settled_after=0.
-        self.client=node.create_client(GetBusServoState,'/ros_robot_controller/bus_servo/get_state')
+        # The supplied feedback node is spun independently of camera processing.
+        self.feedback_node=feedback_node
+        self.client=(feedback_node or node).create_client(GetBusServoState,'/ros_robot_controller/bus_servo/get_state')
         self.publisher=node.create_publisher(ServosPosition,'/servo_controller',1)
-        node.create_subscription(JointState,'/joint_states',self.joint_message,10)
+        (feedback_node or node).create_subscription(JointState,'/joint_states',self.joint_message,10)
     def joint_message(self,msg):self.joints=dict(zip(msg.name,msg.position));self.joint_time=time.monotonic()
     def read(self):
         import rclpy
@@ -30,8 +32,19 @@ class ArmScanDriver:
         req=GetBusServoState.Request()
         for sid in range(1,6):
             q=GetBusServoCmd();q.id=sid;q.get_position=1;req.cmd.append(q)
-        future=self.client.call_async(req);rclpy.spin_until_future_complete(self.node,future,timeout_sec=1.)
-        if not future.done() or future.result() is None:raise ValueError('Measured arm feedback timed out')
+        started=time.monotonic();future=self.client.call_async(req)
+        if self.feedback_node is not None:
+            # Never spin the camera node (or a node owned by another executor)
+            # here. One outstanding request can tolerate a short response delay
+            # without queuing duplicate reads on the hardware serial service.
+            completed=threading.Event();future.add_done_callback(lambda _:completed.set())
+            completed.wait(3.)
+        else:rclpy.spin_until_future_complete(self.node,future,timeout_sec=3.)
+        self.feedback_seconds=time.monotonic()-started
+        if not future.done():
+            self.client.remove_pending_request(future);future.cancel()
+            raise ValueError('Measured arm feedback timed out after %.2fs'%self.feedback_seconds)
+        if future.result() is None:raise ValueError('Measured arm feedback returned no result')
         res=future.result()
         if not res.success or len(res.state)!=5 or any(len(s.position)!=1 for s in res.state):raise ValueError('Incomplete measured arm feedback')
         return {i+1:int(s.position[0]) for i,s in enumerate(res.state)}

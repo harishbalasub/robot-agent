@@ -67,7 +67,14 @@ def main():
             if eof.is_set() or any(r.get('command')=='cancel' for r in messages.queue):raise ValueError('Arm scan interrupted by stop or disconnected gateway')
         if state['active'] or nav_pending[0] or time.monotonic()-last_odom[0]>1.5 or max(abs(v) for v in state['velocity'])>.02:
             raise ValueError('Camera arm scan requires fresh stationary base feedback')
-    arm=ArmScanDriver(node,tf,arm_stationary)
+    # Isolate both DDS delivery and callback processing from RGB-D traffic.
+    # A separate executor alone still stalled service replies in camera-load tests.
+    from rclpy.context import Context
+    arm_context=Context();rclpy.init(context=arm_context)
+    arm_node=Node('agent_ui_arm_feedback',context=arm_context)
+    arm=ArmScanDriver(node,tf,arm_stationary,feedback_node=arm_node)
+    arm_executor=SingleThreadedExecutor(context=arm_context);arm_executor.add_node(arm_node)
+    arm_thread=threading.Thread(target=arm_executor.spin,daemon=True);arm_thread.start()
     manipulation_heartbeat=[0.]
     def manipulation_guard():
         arm_stationary()
@@ -537,6 +544,7 @@ def main():
                 state['costmap_age_seconds']=round(now-last_costmap[0],3) if last_costmap[0] else None
                 manipulation.track_navigation(state)
                 state['manipulation']={k:v for k,v in manipulation.state.items() if k!='image'};state['manipulation_locked']=manipulation.locked;state['arm_scan_active']=arm.initial is not None;state['rgbd']=observer.health();state['search_mode']=search_mode['enabled']
+                state['arm_feedback_seconds']=getattr(arm,'feedback_seconds',None)
                 state['pose']=pose();state['scan_age_seconds']=round(now-last_scan[0],2) if last_scan[0] else None;state['odom_age_seconds']=round(now-last_odom[0],2) if last_odom[0] else None;state['planner_available']=planner.server_is_ready() and lifecycle['planner_server'];state['navigator_available']=navigator.server_is_ready() and follower.server_is_ready() and lifecycle['bt_navigator'] and lifecycle['controller_server'] and (not native or native_client.service_is_ready());state['lifecycle']=dict(lifecycle);state['navigation_pending']=nav_pending[0];state['cancel_pending']=cancel_pending[0];state['preview_age_seconds']=round(now-state['preview']['created'],2) if state['preview'] else None
                 if state['status'] in ('STARTING_MAPPING','MAP_START_FAILED') and state['pose'] and state['map'] and state['planner_available'] and (not native or state['navigator_available']):state.update(status='MAP_READY',reason=None)
                 elif state['status']=='STARTING_MAPPING' and now-mapping_started[0]>(60 if native else 30):
@@ -563,6 +571,8 @@ def main():
                 except ProcessLookupError:pass
         if log:log.close()
         if temporary:temporary.cleanup()
+        arm_executor.shutdown();arm_thread.join();arm_executor.remove_node(arm_node);arm_node.destroy_node()
+        if arm_context.ok():rclpy.shutdown(context=arm_context)
         tf_executor.shutdown();tf_thread.join();tf_executor.remove_node(tf_node)
         listener.unregister();tf_node.destroy_node()
         node.destroy_node()

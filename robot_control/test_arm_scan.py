@@ -1,10 +1,39 @@
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock,patch
+from concurrent.futures import Future
 from .arm_scan import targets,ArmScanDriver
 from .search_gateway import SearchAdapter,RecognitionError
 from .search_executor import SearchStopped
 class ArmScanTests(unittest.TestCase):
+ def feedback_driver(self,future):
+  a=ArmScanDriver.__new__(ArmScanDriver);a.feedback_node=object();a.node=Mock();a.client=Mock()
+  a.client.call_async.return_value=future
+  return a
+ def feedback_modules(self):
+  return {'rclpy':Mock(),'ros_robot_controller_msgs.srv':SimpleNamespace(GetBusServoState=SimpleNamespace(Request=lambda:SimpleNamespace(cmd=[]))),
+          'ros_robot_controller_msgs.msg':SimpleNamespace(GetBusServoCmd=SimpleNamespace)}
+ def test_independent_feedback_does_not_spin_camera_node(self):
+  import threading
+  f=Future();a=self.feedback_driver(f);modules=self.feedback_modules()
+  timer=threading.Timer(.02,lambda:f.set_result(SimpleNamespace(success=True,state=[SimpleNamespace(position=[500+i]) for i in range(5)])))
+  timer.start()
+  try:
+   with patch.dict('sys.modules',modules):self.assertEqual(a.read(),{i+1:500+i for i in range(5)})
+  finally:timer.join()
+  modules['rclpy'].spin_until_future_complete.assert_not_called()
+  self.assertEqual([q.id for q in a.client.call_async.call_args.args[0].cmd],[1,2,3,4,5])
+ def test_feedback_timeout_removes_pending_request_without_duplicate_reads(self):
+  f=Future();a=self.feedback_driver(f)
+  with patch.dict('sys.modules',self.feedback_modules()),patch('robot_control.arm_scan.threading.Event') as event:
+   event.return_value.wait.return_value=False
+   with self.assertRaisesRegex(ValueError,'feedback timed out'):a.read()
+  a.client.remove_pending_request.assert_called_once_with(f)
+  a.client.call_async.assert_called_once();self.assertTrue(f.cancelled())
+ def test_incomplete_feedback_still_rejected(self):
+  f=Future();f.set_result(SimpleNamespace(success=True,state=[SimpleNamespace(position=[])]*5));a=self.feedback_driver(f)
+  with patch.dict('sys.modules',self.feedback_modules()):
+   with self.assertRaisesRegex(ValueError,'Incomplete'):a.read()
  def test_relative_sequence_and_joint_limits(self):
   initial={1:500,2:725,3:50,4:150,5:500};p=targets(initial)
   self.assertEqual([x[1] for x in p],[500,625,375]);self.assertEqual([x[4] for x in p],[233]*3)
