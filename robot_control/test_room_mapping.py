@@ -9,6 +9,14 @@ class MappingTests(unittest.TestCase):
         for y in range(5,55):
             for x in range(5,55):data[y*w+x]=0
         return {'map':{'width':w,'height':h,'resolution':r,'origin':[0,0,0]},'data':data,'footprint_radius':.25}
+    def test_arm_failure_preserves_original_reason(self):
+        mapper=object.__new__(RoomMapper);mapper.nav=Mock();mapper.a=Mock();mapper.guard=Mock();mapper.event=Mock()
+        mapper.nav.call.side_effect=[{},ValueError('Measured camera elevation does not match requested horizon angle')]
+        with self.assertRaisesRegex(ValueError,'Measured camera elevation'):
+            mapper.capture(60,0)
+        self.assertEqual([c.args[0] for c in mapper.nav.call.call_args_list],['arm_scan_begin','arm_scan_next'])
+        self.assertTrue(any(c.args[0]=='ROOM_CAPTURE_FAILED' for c in mapper.event.call_args_list))
+
     def test_mapping_guard_does_not_require_depth(self):
         import time, threading
         from types import SimpleNamespace

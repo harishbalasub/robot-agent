@@ -170,11 +170,16 @@ class RoomMapper:
                 self.o.job['objects']=objects
                 self.o.job['captures'].append({'observation_id':scene['id'],'pan':heading,'tilt':angle,'objects':records,'recognition_errors':claims.get('rejected',[])})
             self.event('ROOM_OBJECTS_RECORDED',heading_degrees=heading,objects=records)
+        except Exception as error:
+            self.event('ROOM_CAPTURE_FAILED',reason=str(error),camera_movement_verified=motion_verified)
+            raise
         finally:
-            if begun:
-                # Never start an automatic arm movement after cancellation/lease loss.
+            if begun and not motion_verified:
+                # Preserve the original arm/controller error; do not overwrite it
+                # with a generic cleanup exception or command an unverified return.
+                self.event('ROOM_ARM_RESTORE_SKIPPED',reason='Camera movement unverified; inspect and restore arm before navigation')
+            elif begun:
                 self.guard()
-                if not motion_verified:raise ValueError('Camera movement unverified; inspect and restore arm before navigation')
                 self.nav.call('arm_scan_restore',{})
     def run(self,p):
         self.session=self.o.job['map_session'];self.folder=Path(self.o.job['saved_directory']);self.folder.mkdir(parents=True,exist_ok=True)
