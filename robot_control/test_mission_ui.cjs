@@ -47,4 +47,14 @@ ctx.window.RobotSearchUI.startRoomMapping=async p=>{mappingParameters=p;search={
 await ctx.window.RobotMissionUI.prepare('Map the room and return to start');el('searchClearance').checked=true;
 await el('searchRun').onclick();assert.equal(mappingParameters.camera_elevation_degrees,60);assert.equal(mappingParameters.max_viewpoints,5);
 assert.ok(el('searchTree').textContent.includes('MAP_ROOM'));assert.ok(el('searchStatus').textContent.includes('SUCCEEDED'));
+let attempts=0;
+ctx.window.RobotSearchUI.startRoomMapping=async p=>{attempts++;if(attempts===1)throw Error('Live map pose unavailable');search={id:'mapping-retry',kind:'ROOM_MAPPING',status:'SUCCEEDED'};};
+await ctx.window.RobotMissionUI.prepare('Map the room and return to start');el('searchClearance').checked=true;
+await el('searchRun').onclick();
+assert.ok(el('searchStatus').textContent.includes('NEEDS_HELP'));
+assert.equal(el('searchRun').textContent,'Retry mission');assert.equal(el('searchRun').disabled,false);
+const preserved=el('searchSpec').textContent;
+ctx.callGemini=async()=>{throw Error('Retry must not call LLM');};
+await el('searchRun').onclick();assert.equal(attempts,2);
+assert.ok(el('searchStatus').textContent.includes('SUCCEEDED'));assert.equal(el('searchSpec').textContent,preserved);
 console.log('Mission adapter: LLM action execution and obstacle clarification pause/resume passed');})().catch(e=>{console.error(e);process.exitCode=1});
