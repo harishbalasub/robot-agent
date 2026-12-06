@@ -38,17 +38,24 @@ function renderReference(){const needsReference=referenceNeeded(job);
 $('searchReferencePanel').hidden=!needsReference;
 if(needsReference&&referencePromptId!==job.id+String(job.outcome?.reason||'')){referencePromptId=job.id+String(job.outcome?.reason||'');referenceChoices=null;$('searchReferenceOptions').innerHTML='';bridge.say('Agent','Which obstacle do you mean? Choose the reference obstacle here in chat. The robot will wait for your answer.');clarifications.append($('searchReferencePanel'));$('searchReferencePanel').scrollIntoView({block:'nearest',behavior:'smooth'});Promise.resolve().then(()=>$('searchReferenceRefresh').onclick());}
 }
+const roomEvidenceShown=new Set();
 function renderRoomMapping(){
  $('searchContents').hidden=false;$('searchEmpty').hidden=true;
  $('searchReferencePanel').hidden=true;viewpointChat.hidden=true;$('navConfirmViewpoint').hidden=true;
  $('searchRun').disabled=true;$('searchRun').textContent=job.active?'Mapping room…':'Mapping finished';$('searchPreview').hidden=true;
  $('searchCancel').hidden=false;$('searchCancel').textContent='Stop';$('searchReprepare').disabled=!!job.active;
- $('searchRunReadiness').textContent=job.outcome?.reason||'Autonomous viewpoints; camera capture at 0°, −90°, +90°. Return to start after exploration.';
+ $('searchRunReadiness').textContent=job.outcome?.reason||'Camera held at the requested elevation; one photo per viewpoint with randomized arrival headings. Return to start after exploration.';
  $('searchTrace').textContent=(job.events||[]).map(e=>JSON.stringify(e)).join('\n');
  if(job.objects)bridge.markObjects?.(job.objects,job.map_session);
+ for(const [index,capture] of (job.captures||[]).entries()){
+  const key=job.id+':'+capture.observation_id;if(roomEvidenceShown.has(key))continue;roomEvidenceShown.add(key);
+  bridge.say('Agent','Viewpoint '+(index+1)+': '+(capture.objects?.length?capture.objects.map(o=>o.label+(o.localized?' (mapped)':' (seen; exact location unknown)')).join(', '):'No objects identified.')+(capture.recognition_errors?.length?' Recognition incomplete.':''));
+  const photo=document.createElement('img');photo.src='/api/robot/search/frame.jpg?id='+encodeURIComponent(capture.observation_id);photo.alt='Room mapping evidence at viewpoint '+(index+1);photo.style.maxWidth='320px';photo.style.width='100%';$('robotChatLog').append(photo);
+ }
+
  const selected=(job.events||[]).filter(e=>['ROOM_VIEWPOINT_SELECTED','ROOM_RETURN_TO_START'].includes(e.type)).at(-1);
  if(selected&&JSON.stringify(selected)!==lastEvent){lastEvent=JSON.stringify(selected);bridge.selectGoal(selected.goal);}
- const detail='MAP_ROOM: capture 3 headings → select safe viewpoint (≥1 m apart) → navigate → repeat → return to start\n'+
+ const detail='MAP_ROOM: hold camera → capture and record → select safe viewpoint (≥1 m apart) and random heading → navigate → repeat → return and restore arm\n'+
   'Visited viewpoints: '+(job.visited_viewpoints?.length||0)+' / '+(job.spec?.max_viewpoints||'?')+'\n'+(job.events?.at(-1)?.type||job.status);
  if(window.RobotMissionUI?.hasPlan?.())window.RobotMissionUI.setSkillDetail(detail);else {$('searchTree').textContent=detail;$('searchSpec').textContent=JSON.stringify(job.spec,null,2);}
  if(job.outcome&&lastOutcome!==job.id+job.status){lastOutcome=job.id+job.status;bridge.say('Agent','Room mapping: '+job.outcome.reason+'; returned to start: '+(job.outcome.returned_to_start?'yes':'no'));}

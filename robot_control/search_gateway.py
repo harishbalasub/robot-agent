@@ -427,7 +427,7 @@ class SearchManager:
         if len(data)>2_000_000 or not data.startswith(b'\xff\xd8'):raise ValueError('Invalid camera snapshot')
         with self.lock:
             self.frames[identifier]=data
-            while len(self.frames)>3:self.frames.pop(next(iter(self.frames)))
+            while len(self.frames)>(20 if self.job.get('kind')=='ROOM_MAPPING' else 3):self.frames.pop(next(iter(self.frames)))
     def request_viewpoint(self,scene,suggestion=None,suggestion_reason=None):
         identifier=uuid.uuid4().hex
         with self.lock:

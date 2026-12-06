@@ -3,6 +3,7 @@
 No language interpretation or ROS dependencies. Motion is delegated to the
 existing navigation adapter; unknown map cells are never travel destinations.
 """
+import random
 import json, math, re, sqlite3, time, uuid
 from pathlib import Path
 
@@ -156,37 +157,35 @@ class RoomMapper:
                  'image_stamp':scene['image_stamp'],'observed_from':scene['pose'],
                  'map_id':scene['map_id']} for obj in claims['objects']]
 
-    def capture(self,angle,heading):
-        self.guard();self.a.stop_and_verify();begun=False;motion_verified=False
+    def prepare_camera(self,angle):
+        self.guard();self.a.stop_and_verify()
+        result=self.nav.call('arm_scan_begin',{'elevation_degrees':angle})
+        self.arm_begun=True;self.arm_verified=False
+        self.event('ROOM_CAMERA_POSE',**result)
         try:
-            result=self.nav.call('arm_scan_begin',{'elevation_degrees':angle});begun=True
-            self.event('ROOM_CAMERA_POSE',**result)
-            self.nav.call('arm_scan_next',{});motion_verified=True;self.a.wait(.35)
-            scene=self.observe_inventory();claims=self.o.vision(scene,self.guard,inventory=True)
-            records=self.inventory_records(scene,claims)
-            objects=self.memory.record(self.session,scene['id'],records)
-            folder=self.folder; (folder/(scene['id']+'.jpg')).write_bytes(self.o.frames[scene['id']])
-            with self.o.lock:
-                self.o.job['objects']=objects
-                self.o.job['captures'].append({'observation_id':scene['id'],'pan':heading,'tilt':angle,'objects':records,'recognition_errors':claims.get('rejected',[])})
-            self.event('ROOM_OBJECTS_RECORDED',heading_degrees=heading,objects=records)
+            self.nav.call('arm_scan_next',{})
+            self.nav.call('room_arm_hold',{})
+            self.arm_verified=True;self.a.wait(.35)
         except Exception as error:
-            self.event('ROOM_CAPTURE_FAILED',reason=str(error),camera_movement_verified=motion_verified)
-            raise
-        finally:
-            if begun and not motion_verified:
-                # Preserve the original arm/controller error; do not overwrite it
-                # with a generic cleanup exception or command an unverified return.
-                self.event('ROOM_ARM_RESTORE_SKIPPED',reason='Camera movement unverified; inspect and restore arm before navigation')
-            elif begun:
-                self.guard()
-                self.nav.call('arm_scan_restore',{})
+            self.event('ROOM_CAPTURE_FAILED',reason=str(error),camera_movement_verified=False);raise
+
+    def capture(self,angle,heading):
+        self.guard();self.a.stop_and_verify()
+        scene=self.observe_inventory();claims=self.o.vision(scene,self.guard,inventory=True)
+        records=self.inventory_records(scene,claims)
+        objects=self.memory.record(self.session,scene['id'],records)
+        (self.folder/(scene['id']+'.jpg')).write_bytes(self.o.frames[scene['id']])
+        with self.o.lock:
+            self.o.job['objects']=objects
+            self.o.job['captures'].append({'observation_id':scene['id'],'pan':heading,'tilt':angle,'objects':records,'recognition_errors':claims.get('rejected',[])})
+        self.event('ROOM_OBJECTS_RECORDED',heading_degrees=heading,objects=records)
     def run(self,p):
         self.session=self.o.job['map_session'];self.folder=Path(self.o.job['saved_directory']);self.folder.mkdir(parents=True,exist_ok=True)
         result='VIEWPOINT_LIMIT_REACHED';failure=None;returned=False
         try:
             self.guard();self.a.stop_and_verify();self.start={k:self.nav.state()['pose'][k] for k in ('x','y','yaw')}
             with self.o.lock:self.o.job['start_pose']=self.start
+            self.prepare_camera(p['camera_elevation_degrees'])
             target=self.start
             for index in range(p['max_viewpoints']):
                 self.guard()
@@ -194,11 +193,7 @@ class RoomMapper:
                 actual={k:self.nav.state()['pose'][k] for k in ('x','y','yaw')}
                 if any(math.hypot(actual['x']-v['x'],actual['y']-v['y'])<1.0 for v in self.visited):raise ValueError('Measured viewpoint spacing is below 1 metre')
                 self.visited.append(actual);self.event('ROOM_VIEWPOINT_REACHED',index=index+1,goal=target)
-                for heading in (0,-90,90):
-                    self.guard();pose=self.nav.state()['pose'];yaw=target['yaw']+math.radians(heading)
-                    g={'x':pose['x'],'y':pose['y'],'yaw':math.atan2(math.sin(yaw),math.cos(yaw))}
-                    self.turn_to(g['yaw'])
-                    self.capture(p['camera_elevation_degrees'],heading)
+                self.capture(p['camera_elevation_degrees'],math.degrees(actual['yaw']))
                 snap=self.snapshot()
                 with self.o.lock:self.o.job['visited_viewpoints']=list(self.visited)
                 if index+1>=p['max_viewpoints']:break
@@ -207,6 +202,7 @@ class RoomMapper:
                 target=None
                 for candidate in choices:
                     self.guard()
+                    candidate={**candidate,'yaw':random.uniform(-math.pi,math.pi)}
                     try:self.a.plan(candidate)
                     except ValueError as error:
                         self.failed.append(candidate);self.event('ROOM_CANDIDATE_REJECTED',goal=candidate,reason=str(error));continue
@@ -220,10 +216,12 @@ class RoomMapper:
             # lost heartbeat, active arm or unavailable sensing must not cause motion.
             try:
                 self.a.stop_and_verify();self.guard()
-                if self.nav.state().get('arm_scan_active'):raise ValueError('Restore camera arm before returning')
+                if getattr(self,'arm_begun',False) and not getattr(self,'arm_verified',False):raise ValueError('Camera movement unverified; restore arm before returning')
                 if hasattr(self,'start'):
                     self.event('ROOM_RETURN_TO_START',goal=self.start);self.travel(self.start);returned=True
                     self.snapshot()
+                if getattr(self,'arm_verified',False):
+                    self.guard();self.nav.call('arm_scan_restore',{});self.arm_verified=False
             except Exception as error:failure=(failure+'; ' if failure else '')+'Return not completed: '+str(error)
             try:self.a.stop_and_verify();self.nav.call('search_mode',{'enabled':False})
             except Exception:pass

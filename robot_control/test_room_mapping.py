@@ -13,7 +13,7 @@ class MappingTests(unittest.TestCase):
         mapper=object.__new__(RoomMapper);mapper.nav=Mock();mapper.a=Mock();mapper.guard=Mock();mapper.event=Mock()
         mapper.nav.call.side_effect=[{},ValueError('Measured camera elevation does not match requested horizon angle')]
         with self.assertRaisesRegex(ValueError,'Measured camera elevation'):
-            mapper.capture(60,0)
+            mapper.prepare_camera(0)
         self.assertEqual([c.args[0] for c in mapper.nav.call.call_args_list],['arm_scan_begin','arm_scan_next'])
         self.assertTrue(any(c.args[0]=='ROOM_CAPTURE_FAILED' for c in mapper.event.call_args_list))
 
@@ -96,9 +96,12 @@ class MappingTests(unittest.TestCase):
             def travel(g,rotation=False):
                 if rotation:turns.append(abs(math.atan2(math.sin(g['yaw']-o.navigation.pose['yaw']),math.cos(g['yaw']-o.navigation.pose['yaw']))))
                 travels.append(g);o.navigation.pose=dict(g)
-            m.travel=travel;m.snapshot=self.snapshot;m.capture=lambda angle,heading:captures.append((angle,heading))
-            m.run({'camera_elevation_degrees':60,'max_viewpoints':1})
-            self.assertEqual(captures,[(60,0),(60,-90),(60,90)])
+            setups=[]
+            m.prepare_camera=lambda angle:setups.append(angle);m.travel=travel;m.snapshot=self.snapshot;m.capture=lambda angle,heading:captures.append((angle,heading))
+            with patch('robot_control.room_mapping.candidates',side_effect=[[{'x':1.2,'y':0,'yaw':0}],[{'x':2.4,'y':0,'yaw':0}]]),patch('robot_control.room_mapping.random.uniform',return_value=.5):
+                m.run({'camera_elevation_degrees':0,'max_viewpoints':3})
+            self.assertEqual(setups,[0]);self.assertEqual(len(captures),3)
+            self.assertEqual(captures[0],(0,0));self.assertAlmostEqual(captures[1][1],math.degrees(.5))
             self.assertTrue(all(v<=math.radians(40)+1e-9 for v in turns))
             self.assertEqual(travels[-1],{'x':0,'y':0,'yaw':0})
             self.assertTrue(o.job['outcome']['returned_to_start']);self.assertEqual(o.job['status'],'SUCCEEDED')

@@ -349,7 +349,10 @@ def main():
             except Exception as error:preview_future[0]=None;reply(identifier,error=str(error))
         future.add_done_callback(accepted)
     def navigate(identifier,request):
-        if arm.initial is not None:raise ValueError('Restore the camera arm before navigating')
+        if arm.initial is not None:
+            if not getattr(arm,'room_hold',False) or not search_mode['enabled']:raise ValueError('Restore the camera arm before navigating')
+            measured=arm.read();target=arm.plan[0]
+            if any(abs(measured[i]-target[i])>10 for i in range(1,6)):raise ValueError('Held room-mapping camera pose changed')
         if request.get('ready_confirmed') is not True:raise ValueError('Check the room and robot readiness before navigating')
         if not state['owned_stack']:raise ValueError('Navigation requires the UI-managed stack and its velocity gate')
         if state['active'] or nav_pending[0] or active_handle[0] is not None or cancel_pending[0]:raise ValueError('Wait for navigation cancellation to settle before starting another action')
@@ -452,9 +455,15 @@ def main():
                         if not search_mode['enabled']:raise ValueError('Arm scanning requires an active search')
                         rgb=observer.messages.get('rgb')
                         if not rgb:raise ValueError('Robot camera unavailable')
+                        arm.room_hold=False
                         reply(identifier,arm.begin(rgb[0].header.frame_id,request.get('elevation_degrees')))
                     elif command=='arm_scan_next':reply(identifier,arm.move())
-                    elif command=='arm_scan_restore':reply(identifier,arm.move(restore=True))
+                    elif command=='room_arm_hold':
+                        arm_stationary()
+                        if not search_mode['enabled'] or arm.initial is None or len(arm.plan)!=1 or arm.index!=1:raise ValueError('Room camera pose must be verified before transit')
+                        arm.room_hold=True;reply(identifier,{'held':True})
+                    elif command=='arm_scan_restore':
+                        result=arm.move(restore=True);arm.room_hold=False;reply(identifier,result)
                     elif command=='mapping_snapshot':
                         ready()
                         if not grid[0] or not state['map']:raise ValueError('Live map unavailable')
