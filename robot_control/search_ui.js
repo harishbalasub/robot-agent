@@ -59,6 +59,11 @@ function renderRoomMapping(){
   }$('robotChatLog').append(evidence);
  }
 
+ for(const [index,event] of (job.events||[]).entries()){
+  if(event.type!=='ROOM_VIEWPOINT_NAVIGATION_FAILED')continue;
+  const key=job.id+':navigation-retry:'+index;if(roomEvidenceShown.has(key))continue;roomEvidenceShown.add(key);
+  bridge.say('Agent',event.retrying?'Nav2 could not reach that viewpoint. Refreshing the map and trying another viewpoint, preferably in a different direction.':'Nav2 could not reach four attempted viewpoints. Ending exploration and attempting to return to the start.');
+ }
  const selected=(job.events||[]).filter(e=>['ROOM_VIEWPOINT_SELECTED','ROOM_RETURN_TO_START'].includes(e.type)).at(-1);
  if(selected&&JSON.stringify(selected)!==lastEvent){lastEvent=JSON.stringify(selected);bridge.selectGoal(selected.goal);}
  const detail='MAP_ROOM: hold camera → capture and record → select safe viewpoint (prefer 1 m; minimum 0.75 m) and random heading → navigate → repeat → return and restore arm\n'+

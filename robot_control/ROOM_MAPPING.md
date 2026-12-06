@@ -8,4 +8,6 @@ Try synchronized depth for 3 seconds at each capture. If unavailable, use a fres
 
 The camera is set once and held during travel. Run confirms clearance for that held pose. Return to the original pose, then restore the arm when the mission completes. Stop or unsafe state prevents automatic movement. The default count and camera elevation remain configurable in the mission text.
 
+If native Nav2 aborts a viewpoint, confirm the robot is stationary, refresh the map, exclude the failed destination and its 0.5 m neighborhood, and try another candidate. Prefer a direction at least 60 degrees away from the rejected destination when available. Allow up to four navigation attempts per next viewpoint; failures do not consume the capture/viewpoint count. Stop, connection and arm-feedback errors do not trigger this recovery. Chat reports each native failure and retry. After exhausting candidates or the retry limit, attempt the existing return-to-start procedure; unknown return cells are still rejected.
+
 Loading updates requires restarting the existing gateway and reconnecting the robot adapter; starting live SLAM creates a fresh map. Keep the browser awake for the existing heartbeat and LLM image requests. Physical commissioning is still required.

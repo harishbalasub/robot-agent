@@ -4,6 +4,40 @@ from unittest.mock import patch, Mock
 from .room_mapping import candidates, validate_parameters, ObjectMemory, RoomMapper
 
 class MappingTests(unittest.TestCase):
+    def retry_mapper(self):
+        m=object.__new__(RoomMapper);m.nav=Mock();m.a=Mock();m.guard=Mock();m.event=Mock();m.snapshot=Mock(return_value={'fresh':True})
+        m.nav.state.return_value={'pose':{'x':0,'y':0,'yaw':0}};m.visited=[{'x':0,'y':0,'yaw':0}];m.failed=[];m.travel=Mock()
+        return m
+    def test_native_abort_refreshes_map_and_prefers_different_direction(self):
+        from .search_executor import NavigationReplan
+        m=self.retry_mapper();east={'x':1,'y':0,'yaw':0};near_east={'x':2,'y':.1,'yaw':0};west={'x':-1,'y':0,'yaw':0}
+        m.travel.side_effect=[NavigationReplan('trajectory infeasible'),None]
+        with patch('robot_control.room_mapping.candidates',side_effect=[[east],[near_east,west]]) as choose:
+            target,ended=m.advance_viewpoint({'initial':True})
+        self.assertIsNone(ended);self.assertEqual(target['x'],-1);self.assertEqual(m.travel.call_count,2)
+        m.a.stop_and_verify.assert_called_once();m.snapshot.assert_called_once()
+        self.assertEqual(choose.call_args.args[0],{'fresh':True});self.assertEqual(m.failed[0]['x'],1)
+        self.assertEqual(len(m.visited),1)  # Failed destinations never count as captures.
+    def test_repeated_native_failures_are_bounded(self):
+        from .search_executor import NavigationReplan
+        m=self.retry_mapper();m.travel.side_effect=NavigationReplan('infeasible')
+        with patch('robot_control.room_mapping.candidates',return_value=[{'x':1,'y':0,'yaw':0}]):
+            target,ended=m.advance_viewpoint({})
+        self.assertIsNone(target);self.assertEqual(ended,'VIEWPOINT_NAVIGATION_RETRY_LIMIT_REACHED')
+        self.assertEqual(m.travel.call_count,4);self.assertEqual(m.snapshot.call_count,3)
+    def test_stop_or_arm_error_never_retries(self):
+        from .search_executor import SearchStopped
+        for error in (SearchStopped('cancelled'),ValueError('Measured arm feedback timed out')):
+            m=self.retry_mapper();m.travel.side_effect=error
+            with patch('robot_control.room_mapping.candidates',return_value=[{'x':1,'y':0,'yaw':0}]):
+                with self.assertRaises(type(error)):m.advance_viewpoint({})
+            self.assertEqual(m.travel.call_count,1);m.snapshot.assert_not_called()
+    def test_stop_during_abort_prevents_replanning(self):
+        from .search_executor import NavigationReplan,SearchStopped
+        m=self.retry_mapper();m.travel.side_effect=NavigationReplan('infeasible');m.a.stop_and_verify.side_effect=SearchStopped('cancelled')
+        with patch('robot_control.room_mapping.candidates',return_value=[{'x':1,'y':0,'yaw':0}]):
+            with self.assertRaises(SearchStopped):m.advance_viewpoint({})
+        m.snapshot.assert_not_called();self.assertEqual(m.travel.call_count,1)
     def snapshot(self):
         w=h=60;r=.1;data=[-1]*(w*h)
         for y in range(5,55):

@@ -133,6 +133,45 @@ class RoomMapper:
             self.travel(g,True)
         raise ValueError('Room camera heading could not be reached within bounded turns')
 
+    def advance_viewpoint(self,snap):
+        """Try up to four destinations; only confirmed native aborts are retriable."""
+        from .search_executor import NavigationReplan
+        rejected=None
+        for attempt in range(4):
+            self.guard()
+            choices=candidates(snap,self.visited,self.failed)
+            if not choices:return None,'NO_FURTHER_VIEWPOINTS_UNDER_SPACING_AND_CLEARANCE_RULES'
+            if rejected is not None:
+                current=self.nav.state()['pose']
+                bearing=math.atan2(rejected['y']-current['y'],rejected['x']-current['x'])
+                def same_direction(candidate):
+                    angle=math.atan2(candidate['y']-current['y'],candidate['x']-current['x'])-bearing
+                    return abs(math.atan2(math.sin(angle),math.cos(angle)))<math.radians(60)
+                # Preserve frontier/spacing ranking within each directional tier.
+                choices.sort(key=same_direction)
+            target=None
+            for candidate in choices:
+                self.guard()
+                candidate={**candidate,'yaw':random.uniform(-math.pi,math.pi)}
+                try:self.a.plan(candidate)
+                except ValueError as error:
+                    self.guard()  # Never treat a lost connection/stop as a bad spot.
+                    self.failed.append(candidate);self.event('ROOM_CANDIDATE_REJECTED',goal=candidate,reason=str(error));continue
+                target=candidate;break
+            if target is None:return None,'NO_REACHABLE_CANDIDATES'
+            self.event('ROOM_VIEWPOINT_SELECTED',goal=target,attempt=attempt+1)
+            try:self.travel(target)
+            except NavigationReplan as error:
+                # Native Nav2 has aborted. Confirm rest and refresh the live map
+                # before planning again, including when it moved partway there.
+                self.a.stop_and_verify();self.guard()
+                self.failed.append(target);rejected=target
+                self.event('ROOM_VIEWPOINT_NAVIGATION_FAILED',goal=target,reason=str(error),attempt=attempt+1,retrying=attempt<3)
+                if attempt<3:snap=self.snapshot()
+                continue
+            return target,None
+        return None,'VIEWPOINT_NAVIGATION_RETRY_LIMIT_REACHED'
+
     def observe_inventory(self):
         deadline=time.monotonic()+3
         self.event('ROOM_WAITING_FOR_DEPTH',seconds=3)
@@ -199,20 +238,11 @@ class RoomMapper:
                 snap=self.snapshot()
                 with self.o.lock:self.o.job['visited_viewpoints']=list(self.visited)
                 if index+1>=p['max_viewpoints']:break
-                choices=candidates(snap,self.visited,self.failed)
-                if not choices:
-                    result='NO_FURTHER_VIEWPOINTS_UNDER_SPACING_AND_CLEARANCE_RULES';self.event('ROOM_EXPLORATION_ENDED',reason=result);break
-                target=None
-                for candidate in choices:
-                    self.guard()
-                    candidate={**candidate,'yaw':random.uniform(-math.pi,math.pi)}
-                    try:self.a.plan(candidate)
-                    except ValueError as error:
-                        self.failed.append(candidate);self.event('ROOM_CANDIDATE_REJECTED',goal=candidate,reason=str(error));continue
-                    target=candidate;break
-                if target is None:result='NO_REACHABLE_CANDIDATES';break
-                self.event('ROOM_VIEWPOINT_SELECTED',goal=target)
-                self.travel(target)
+                target,ended=self.advance_viewpoint(snap)
+                if ended:
+                    result=ended;self.event('ROOM_EXPLORATION_ENDED',reason=result)
+                    if ended=='VIEWPOINT_NAVIGATION_RETRY_LIMIT_REACHED':failure=ended
+                    break
         except Exception as error:failure=str(error)
         finally:
             # Return on normal completion and recoverable failure only. User stop,
