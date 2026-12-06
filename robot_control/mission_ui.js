@@ -56,8 +56,10 @@ async function runSkill(skill,p,node,v){
   return waitFor(v,()=>{const s=window.RobotSearchUI.status();if(s.status==='SUCCEEDED')return true;if(['NEEDS_HELP','FAILED','CANCELLED'].includes(s.status))throw Error(s.outcome?.reason||s.status);});
  }
  if(skill==='START_MAPPING'){
-  let s=await api('navigation/state');if(['DISCONNECTED','STALE','ERROR'].includes(s.status)||!s.status){await api('navigation/disconnect',{});await api('navigation/connect',{});await waitFor(v,async()=>{s=await api('navigation/state');if(s.status==='ERROR')throw Error(s.reason);if(s.status==='CONNECTED')return true;});}
-  await api('navigation/start_mapping',{});return waitFor(v,async()=>{const s=await api('navigation/state');if(s.status==='MAP_READY')return true;if(s.status==='ERROR')throw Error(s.reason);});
+  let s=await api('navigation/state');if(['NOT_CONNECTED','DISCONNECTED','STALE','ERROR'].includes(s.status)||!s.status){await api('navigation/disconnect',{});await api('navigation/connect',{});await waitFor(v,async()=>{s=await api('navigation/state');if(s.status==='ERROR')throw Error(s.reason);if(s.status==='CONNECTED')return true;});}
+  // START_MAPPING establishes live SLAM; an existing session must retain its map.
+  if(!(s.mode==='native_live_slam'&&s.owned_stack))await api('navigation/start_mapping',{});
+  return waitFor(v,async()=>{const s=await api('navigation/state');if(['ERROR','MAP_START_FAILED','DISCONNECTED','STALE'].includes(s.status))throw Error(s.reason||s.status);if(s.mode==='native_live_slam'&&s.pose&&s.map&&s.planner_available&&s.navigator_available)return true;});
  }
  if(skill==='WAVE_AND_SPEAK'){
   if(p.text.length>500)throw Error('Greeting text must be at most 500 characters');

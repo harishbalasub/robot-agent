@@ -57,4 +57,14 @@ const preserved=el('searchSpec').textContent;
 ctx.callGemini=async()=>{throw Error('Retry must not call LLM');};
 await el('searchRun').onclick();assert.equal(attempts,2);
 assert.ok(el('searchStatus').textContent.includes('SUCCEEDED'));assert.equal(el('searchSpec').textContent,preserved);
+proposal.nodes=[{id:'llm-root',type:'Sequence',skill:'NONE',parameters_json:'{}',children:['start-map','map-room']},{id:'start-map',type:'Action',skill:'START_MAPPING',parameters_json:'{}',children:[]},{id:'map-room',type:'Action',skill:'MAP_ROOM',parameters_json:'{\"camera_elevation_degrees\":60,\"max_viewpoints\":5}',children:[]}];
+ctx.callGemini=async()=>structuredClone(proposal);
+const baseFetch=ctx.fetch;let posePolls=0;
+ctx.fetch=async(path,opts)=>{
+ if(path==='/api/robot/navigation/start_mapping')throw Error('Must not restart an existing live map');
+ if(path==='/api/robot/navigation/state')return {ok:true,json:async()=>({status:'STOPPED',mode:'native_live_slam',owned_stack:true,pose:++posePolls>2?{x:0,y:0,yaw:0}:null,map:{id:'same-map'},planner_available:true,navigator_available:true})};
+ return baseFetch(path,opts);
+};
+await ctx.window.RobotMissionUI.prepare('Map the room');el('searchClearance').checked=true;
+await el('searchRun').onclick();assert.ok(posePolls>2);assert.equal(attempts,3);assert.ok(el('searchStatus').textContent.includes('SUCCEEDED'));
 console.log('Mission adapter: LLM action execution and obstacle clarification pause/resume passed');})().catch(e=>{console.error(e);process.exitCode=1});
