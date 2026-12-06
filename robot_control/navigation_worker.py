@@ -41,7 +41,13 @@ def main():
     from action_msgs.msg import GoalStatusArray
     from tf2_ros import Buffer,TransformListener
     native=cfg.get('navigation_backend')=='NATIVE_TEB'
-    rclpy.init();node=Node('agent_ui_navigation');tf=Buffer();listener=TransformListener(tf,node)
+    rclpy.init();node=Node('agent_ui_navigation');tf=Buffer()
+    # Keep TF reception independent of image processing, command handling and
+    # the main loop's single-callback spin. Never spin one node in two executors.
+    from rclpy.executors import SingleThreadedExecutor
+    tf_node=Node('agent_ui_navigation_tf');listener=TransformListener(tf,tf_node)
+    tf_executor=SingleThreadedExecutor();tf_executor.add_node(tf_node)
+    tf_thread=threading.Thread(target=tf_executor.spin,daemon=True);tf_thread.start()
     from rgbd_search_observer import RGBDSearchObserver
     from search_geometry import side_path_valid
     cfg['search_sensors'].setdefault('obstacle_cloud_topic','/agent_ui/search/depth_points')
@@ -531,6 +537,8 @@ def main():
                 except ProcessLookupError:pass
         if log:log.close()
         if temporary:temporary.cleanup()
+        tf_executor.shutdown();tf_thread.join();tf_executor.remove_node(tf_node)
+        listener.unregister();tf_node.destroy_node()
         node.destroy_node()
         if rclpy.ok():rclpy.shutdown()
 
