@@ -161,9 +161,12 @@ def main():
     def pose():
         try:
             t=tf.lookup_transform(cfg['map_frame'],cfg['base_frame'],rclpy.time.Time());age=(node.get_clock().now().nanoseconds-(t.header.stamp.sec*10**9+t.header.stamp.nanosec))/1e9
-            if not -.2<age<1.5:return None
+            if not -.2<age<1.5:
+                state['pose_diagnostic']={'reason':'transform timestamp outside freshness window','age_seconds':age};return None
+            state['pose_diagnostic']={'reason':'OK','age_seconds':age}
             return {'x':t.transform.translation.x,'y':t.transform.translation.y,'yaw':yaw(t.transform.rotation),'age_seconds':max(0.,age)}
-        except Exception:return None
+        except Exception as error:
+            state['pose_diagnostic']={'reason':str(error),'type':type(error).__name__};return None
     def ready():
         current=pose()
         if not state['map'] or grid[0] is None:raise ValueError('No room map; start mapping or connect an existing map')

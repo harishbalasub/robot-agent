@@ -52,6 +52,7 @@ ctx.window.RobotSearchUI.startRoomMapping=async p=>{attempts++;if(attempts===1)t
 await ctx.window.RobotMissionUI.prepare('Map the room and return to start');el('searchClearance').checked=true;
 await el('searchRun').onclick();
 assert.ok(el('searchStatus').textContent.includes('NEEDS_HELP'));
+assert.ok(el('searchTree').textContent.includes('FAILURE · Action MAP_ROOM'));
 assert.equal(el('searchRun').textContent,'Retry mission');assert.equal(el('searchRun').disabled,false);
 const preserved=el('searchSpec').textContent;
 ctx.callGemini=async()=>{throw Error('Retry must not call LLM');};
