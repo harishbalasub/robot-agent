@@ -70,6 +70,9 @@ class NavigationManager:
 def validate(command,request):
     expected={'pickup_navigate':{'token','preview_token','ready_confirmed'},'manipulation':{'action','token','confirmed'},'arm_scan_restore':set(),'connect':set(),'disconnect':set(),'start_mapping':set(),'footprint_profile':{'profile','arm_pose_confirmed'},'preview':{'goal'},'navigate':{'preview_token','ready_confirmed'},'cancel':set(),'heartbeat':set(),'initial_pose':{'goal'}}
     if command not in expected:raise KeyError('Unknown navigation endpoint')
+    if command=='start_mapping' and isinstance(request,dict) and set(request)=={'depth_obstacles'}:
+        if type(request['depth_obstacles']) is not bool:raise ValueError('3D obstacles must be enabled or disabled')
+        return request
     if not isinstance(request,dict) or set(request)!=expected[command]:raise ValueError('Unexpected navigation parameters')
     if command=='pickup_navigate' and (not isinstance(request['token'],str) or not isinstance(request['preview_token'],str) or request['ready_confirmed'] is not True):raise ValueError('Confirm the current pickup route')
     if command=='manipulation':

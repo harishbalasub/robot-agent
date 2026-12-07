@@ -5,6 +5,30 @@ from pathlib import Path
 def native_pose_request(goal):
     return {'x':float(goal['x']),'y':float(goal['y']),'roll':0.,'pitch':0.,'yaw':math.degrees(goal['yaw'])}
 
+def configure_depth_obstacles(params,cfg):
+    """Opt-in layer; leave the vendor LiDAR and controller settings intact."""
+    if not cfg.get('native_depth_obstacles',False):return
+    topic=cfg['search_sensors'].get('obstacle_cloud_topic')
+    if not topic:raise ValueError('3D obstacles require a configured depth point-cloud topic')
+    for name in ('local_costmap','global_costmap'):
+        cp=params[name][name]['ros__parameters']
+        plugins=list(cp['plugins'])
+        index=plugins.index('inflation_layer') if 'inflation_layer' in plugins else len(plugins)
+        if 'depth_obstacle_layer' not in plugins:plugins.insert(index,'depth_obstacle_layer')
+        cp['plugins']=plugins
+        cp['depth_obstacle_layer']={
+            'plugin':'nav2_costmap_2d::VoxelLayer','enabled':True,
+            'publish_voxel_map':False,'footprint_clearing_enabled':True,
+            'origin_z':0.0,'z_resolution':.1,'z_voxels':16,
+            'max_obstacle_height':1.2,'mark_threshold':0,
+            'observation_sources':'depth',
+            'depth':{'topic':topic,'data_type':'PointCloud2',
+                'marking':True,'clearing':True,'min_obstacle_height':.05,
+                'max_obstacle_height':1.2,'obstacle_max_range':3.0,
+                'obstacle_min_range':.12,'raytrace_max_range':3.5,
+                'raytrace_min_range':.12,'expected_update_rate':1.0,
+                'observation_persistence':.5}}
+
 def prepare_native_stack(folder,cfg,yaml):
     root=Path(folder);source=Path('/home/ubuntu/ros2_ws/src/navigation')
     params=yaml.safe_load((source/'config/nav2_params.yaml').read_text())
@@ -20,6 +44,7 @@ def prepare_native_stack(folder,cfg,yaml):
     for name in ('local_costmap','global_costmap'):
         cp=params[name][name]['ros__parameters'];cp.update(footprint=json.dumps(cfg['footprint']),footprint_padding=.01,always_send_full_costmap=True)
         cp['inflation_layer']['inflation_radius']=.3
+    configure_depth_obstacles(params,cfg)
     params['velocity_smoother']['ros__parameters'].update(max_velocity=[cfg['max_linear_speed_m_s'],0.,cfg['max_angular_speed_rad_s']],min_velocity=[0.,0.,-cfg['max_angular_speed_rad_s']])
     # Replan paths to the current target, but return controller failure to the
     # mission agent instead of hiding it inside Nav2 spin/backup retry cycles.

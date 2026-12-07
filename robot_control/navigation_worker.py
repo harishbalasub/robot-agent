@@ -289,7 +289,7 @@ def main():
             bundle=cfg['native_map_bundle'];open(folder+'/room.yaml','w').write(bundle['yaml'].replace('native_room.pgm','room.pgm'));open(folder+'/room.pgm','wb').write(base64.b64decode(bundle['image']))
         launch=prepare_native_stack(folder,cfg,yaml);log=open(folder+'/stack.log','w+')
         child=subprocess.Popen(['ros2','launch',str(launch)],env=dict(os.environ,need_compile='False'),stdin=subprocess.DEVNULL,stdout=log,stderr=log,start_new_session=True);children.append(child)
-        state.update(mode='native_live_slam' if cfg.get('mapping_mode')=='LIVE_SLAM' else 'native_localization',owned_stack=True,status='STARTING_MAPPING',reason=None,depth_obstacles_enabled=False,obstacle_avoidance_enabled=True,obstacle_sources=['LiDAR'],trajectory_checker='Native rotation shim + TEB',search_motion_profile='NATIVE_TEB',bt_path=folder+'/native.launch.py',native_map_file=cfg.get('native_map_file'),allow_strafing=False)
+        state.update(mode='native_live_slam' if cfg.get('mapping_mode')=='LIVE_SLAM' else 'native_localization',owned_stack=True,status='STARTING_MAPPING',reason=None,depth_obstacles_enabled=cfg.get('native_depth_obstacles',False),obstacle_avoidance_enabled=True,obstacle_sources=['LiDAR','RGB-D'] if cfg.get('native_depth_obstacles',False) else ['LiDAR'],trajectory_checker='Native rotation shim + TEB',search_motion_profile='NATIVE_TEB',bt_path=folder+'/native.launch.py',native_map_file=cfg.get('native_map_file'),allow_strafing=False)
         mapping_started[0]=time.monotonic();event('NATIVE_NAVIGATION_STARTED',motion=False)
     def start_stack():
         nonlocal temporary,log
@@ -522,7 +522,12 @@ def main():
                         if enabled:require_search_sensing(state,observer.health(),room_mapping)
                         search_mode.update(enabled=enabled,constraint=request.get('constraint'),room_mapping=room_mapping);reply(identifier,{'enabled':enabled,'room_mapping':room_mapping})
                     elif command=='footprint_profile':reply(identifier,set_footprint_profile(request))
-                    elif command=='start_mapping':start_stack();reply(identifier,{'status':state['status']})
+                    elif command=='start_mapping':
+                        if children:raise ValueError('Navigation already started; disconnect and reconnect to change obstacle mode')
+                        enabled=request.get('depth_obstacles',False)
+                        if type(enabled) is not bool:raise ValueError('3D obstacles must be enabled or disabled')
+                        cfg['native_depth_obstacles']=enabled
+                        start_stack();reply(identifier,{'status':state['status']})
                     elif command=='preview':plan(identifier,request)
                     elif command=='navigate':navigate(identifier,request)
                     elif command=='cancel':

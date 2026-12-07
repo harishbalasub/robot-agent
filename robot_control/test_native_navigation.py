@@ -2,9 +2,30 @@ import ast,math,pathlib,tempfile,unittest
 from types import SimpleNamespace as NS
 from unittest.mock import Mock,patch
 import yaml
-from robot_control.native_stack import native_pose_request,prepare_native_stack
+from robot_control.native_stack import native_pose_request,prepare_native_stack,configure_depth_obstacles
 ROOT=pathlib.Path(__file__).resolve().parent
 class NativeNavigation(unittest.TestCase):
+ def test_depth_option_is_off_by_default_and_keeps_existing_parameters(self):
+  import copy
+  params={name:{name:{'ros__parameters':{'plugins':['static_layer','obstacle_layer','inflation_layer'],'obstacle_layer':{'observation_sources':'scan'}}}} for name in ('local_costmap','global_costmap')}
+  original=copy.deepcopy(params)
+  configure_depth_obstacles(params,{})
+  self.assertEqual(params,original)
+  configure_depth_obstacles(params,{'native_depth_obstacles':True,'search_sensors':{'obstacle_cloud_topic':'/depth'}})
+  for name in params:
+   cp=params[name][name]['ros__parameters']
+   self.assertEqual(cp['obstacle_layer'],original[name][name]['ros__parameters']['obstacle_layer'])
+   self.assertEqual(cp['plugins'],['static_layer','obstacle_layer','depth_obstacle_layer','inflation_layer'])
+   depth=cp['depth_obstacle_layer'];self.assertEqual(depth['depth']['topic'],'/depth')
+   self.assertGreaterEqual(depth['z_resolution']*depth['z_voxels'],depth['max_obstacle_height'])
+   self.assertTrue(depth['depth']['marking']);self.assertTrue(depth['depth']['clearing'])
+ def test_start_mapping_option_is_typed_and_backwards_compatible(self):
+  from robot_control.navigation_gateway import validate
+  self.assertEqual(validate('start_mapping',{}),{})
+  for enabled in (True,False):self.assertEqual(validate('start_mapping',{'depth_obstacles':enabled}),{'depth_obstacles':enabled})
+  for bad in ('true',1,None):
+   with self.assertRaises(ValueError):validate('start_mapping',{'depth_obstacles':bad})
+
  def test_native_service_uses_degrees(self):
   self.assertEqual(native_pose_request({'x':.2,'y':-.1,'yaw':math.pi/2}),{'x':.2,'y':-.1,'roll':0.,'pitch':0.,'yaw':90.})
  def test_builder_preserves_native_teb_and_routes_smoothed_commands_to_gate(self):
@@ -36,6 +57,16 @@ class NativeNavigation(unittest.TestCase):
    bt=ET.parse(out/'navigate.xml');self.assertIsNone(bt.find('.//RecoveryNode'));self.assertIsNotNone(bt.find('.//FollowPath'))
    self.assertEqual(c['progress_checker']['required_movement_radius'],.05);self.assertEqual(c['progress_checker']['movement_time_allowance'],15.)
    params=yaml.safe_load((out/'params.yaml').read_text());self.assertEqual(params['bt_navigator']['ros__parameters']['default_nav_to_pose_bt_xml'],str(out/'navigate.xml'))
+   old_controller=(out/'controller.yaml').read_text()
+   with patch('robot_control.native_stack.Path',side_effect=mapped):prepare_native_stack(out,{**cfg,'native_depth_obstacles':True},yaml)
+   enabled=yaml.safe_load((out/'params.yaml').read_text())
+   self.assertEqual((out/'controller.yaml').read_text(),old_controller)
+   for name in ('local_costmap','global_costmap'):
+    cp=enabled[name][name]['ros__parameters'];before=params[name][name]['ros__parameters']
+    self.assertIn('depth_obstacle_layer',cp['plugins']);self.assertNotIn('depth_obstacle_layer',before['plugins'])
+    for key,value in before.items():
+     if key!='plugins':self.assertEqual(cp[key],value)
+
  def status_handler(self):
   module=ast.parse((ROOT/'navigation_worker.py').read_text());f=next(n for n in ast.walk(module) if isinstance(n,ast.FunctionDef) and n.name=='native_status')
   target={'x':1.,'y':2.,'yaw':.5};state={'action_id':'ui-goal','status':'NAVIGATION_REQUESTED','reason':None}
