@@ -58,6 +58,35 @@ class MappingTests(unittest.TestCase):
         m=self.retry_mapper();m.start={'x':.2,'y':0,'yaw':math.pi}
         m.return_home();m.travel.assert_not_called()
 
+    def test_unknown_short_leg_refreshes_and_selects_another_viewpoint(self):
+        m=self.retry_mapper();del m.travel
+        east={'x':3,'y':0,'yaw':0};west={'x':-1,'y':0,'yaw':0}
+        def plan(g):
+            if .9<g['x']<1.1:raise ValueError('Target is in unknown space; map this area first')
+            return {'path':[[0,0],[g['x'],g['y']]]}
+        m.a.plan.side_effect=plan
+        def arrived(g,plan):m.nav.state.return_value['pose']=dict(g)
+        m.travel_leg=Mock(side_effect=arrived)
+        with patch('robot_control.room_mapping.candidates',side_effect=[[east],[west]]):
+            reached,reason=m.advance_viewpoint({})
+        self.assertIsNone(reason);self.assertEqual(reached['x'],-1)
+        m.snapshot.assert_called_once();m.travel_leg.assert_called_once()
+        self.assertEqual(m.failed[0]['x'],1)
+        self.assertTrue(any(c.args[0]=='ROOM_LEG_PLAN_REJECTED' for c in m.event.call_args_list))
+    def test_unknown_recheck_after_initial_preview_is_retried(self):
+        m=self.retry_mapper();del m.travel
+        m.a.plan.side_effect=[{},ValueError('Target is in unknown space; map this area first'),{}, {'path':[[0,0],[-1,0]]}]
+        m.travel_leg=Mock()
+        with patch('robot_control.room_mapping.candidates',side_effect=[[{'x':1,'y':0,'yaw':0}],[{'x':-1,'y':0,'yaw':0}]]):
+            reached,reason=m.advance_viewpoint({})
+        self.assertIsNone(reason);self.assertEqual(reached['x'],-1);m.snapshot.assert_called_once()
+    def test_leg_planning_sensor_error_is_not_reclassified(self):
+        m=self.retry_mapper();m.a.plan.side_effect=ValueError('LiDAR observations are stale')
+        from .search_executor import NavigationReplan
+        try:m.plan_leg({'x':1,'y':0,'yaw':0})
+        except ValueError as error:self.assertNotIsInstance(error,NavigationReplan)
+        else:self.fail('Expected sensor error')
+
     def test_actual_travel_history_excludes_uncaptured_places(self):
         import threading
         from types import SimpleNamespace

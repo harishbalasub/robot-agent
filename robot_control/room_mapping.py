@@ -152,17 +152,32 @@ class RoomMapper:
         if self.nav.state().get('bt_path')!=self.session:raise ValueError('Map session changed; old coordinates cannot be reused')
     def snapshot(self):
         self.guard();s=self.nav.call('mapping_snapshot',{});self.memory.save_map(self.session,s);return s
+    def plan_leg(self,goal):
+        # Live SLAM can change between candidate preview and short-leg planning.
+        # Destination/path rejection is recoverable; sensor/stop errors are not.
+        self.guard();self.active_leg=dict(goal)
+        try:return self.a.plan(goal)
+        except ValueError as error:
+            self.guard()
+            if str(error).startswith(('Target is in unknown space','Target is occupied',
+                                      'Target is outside the known map','No safe path found',
+                                      'Map changed; preview the path again')):
+                from .search_executor import NavigationReplan
+                self.event('ROOM_LEG_PLAN_REJECTED',goal=goal,reason=str(error))
+                raise NavigationReplan(str(error)) from error
+            raise
+
     def travel(self,g,rotation=False,one_leg=False):
         if rotation:
             self.guard();return self.travel_leg(g,self.a.plan_rotation(g))
         while True:
             self.guard();current=self.nav.state()['pose'];self.record_position(current)
-            plan=self.a.plan(g);leg,final=route_leg(plan,current,g)
+            plan=self.plan_leg(g);leg,final=route_leg(plan,current,g)
             # Revalidate each intermediate destination. If its new route detours,
             # shorten it again before dispatch instead of sending a long leg.
             for _ in range(5):
                 if final:break
-                plan=self.a.plan(leg);shorter,fits=route_leg(plan,current,leg)
+                plan=self.plan_leg(leg);shorter,fits=route_leg(plan,current,leg)
                 if fits:break
                 leg=shorter
             else:raise ValueError('Could not plan a short room-navigation leg')
