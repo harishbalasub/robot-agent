@@ -116,7 +116,7 @@ class RGBDSearchObserver:
         return {'id':identifier,'jpeg':base64.b64encode(jpeg).decode(),'pose':pose,'map_id':map_id,'image_stamp':stamp(rgb),'rgb_depth_delta_seconds':delta,'width':w,'height':h,'obstacle_points':points_public.tolist(),'projection':'CALIBRATED_INTRINSICS_AND_TIMESTAMPED_TF'}
     def inventory(self,identifier,objects,pose):
         frozen=self.snapshots.get(identifier)
-        if not frozen or time.monotonic()-frozen['time']>25:raise ValueError('Inventory observation expired')
+        if not frozen or time.monotonic()-frozen['time']>75:raise ValueError('Inventory observation expired')
         if math.hypot(pose['x']-frozen['pose']['x'],pose['y']-frozen['pose']['y'])>.05 or abs(math.atan2(math.sin(pose['yaw']-frozen['pose']['yaw']),math.cos(pose['yaw']-frozen['pose']['yaw'])))>.1:raise ValueError('Map pose shifted during capture; retry inventory')
         records=[];h,w=frozen['image'].shape[:2];uv=frozen['uv']
         for o in objects:

@@ -359,13 +359,22 @@ class RoomMapper:
             'image_stamp':scene['image_stamp'],'capture_pose':scene['pose'],'heading_degrees':evidence['heading_degrees'],
             'known_objects':[{k:o[k] for k in ('object_id','label','appearance','aliases','localized','point','observed_from','observation_count','possible_duplicate_of') if k in o} for o in known[-100:]],
             'previous_captures':[{k:c[k] for k in ('observation_id','pose','heading_degrees','image_stamp','objects') if k in c} for c in previous]}
-        claims=self.o.vision(scene,self.guard,inventory=True)
-        records=self.inventory_records(scene,claims)
+        # Preserve camera evidence even if the remote recognizer never replies.
+        (self.folder/(scene['id']+'.jpg')).write_bytes(self.o.frames[scene['id']])
+        from .search_gateway import RecognitionError
+        recognition_status='COMPLETE'
+        try:claims=self.o.vision(scene,self.guard,inventory=True)
+        except RecognitionError as error:
+            self.guard()  # Stop/disconnect still ends the mission.
+            recognition_status='INCOMPLETE'
+            claims={'objects':[],'rejected':[{'reason':str(error)}]}
+            self.event('ROOM_RECOGNITION_INCOMPLETE',observation_id=scene['id'],reason=str(error),continuing=True)
+        records=self.inventory_records(scene,claims) if claims['objects'] else []
         for record in records:record.update(observed_from=scene['pose'],heading_degrees=evidence['heading_degrees'],map_id=scene['map_id'])
         from .room_evidence import add_landmark_regions
         add_landmark_regions(records,known)
         objects=self.memory.record(self.session,scene['id'],records)
-        evidence.update(objects=records,consolidated_objects=objects)
+        evidence.update(objects=records,consolidated_objects=objects,recognition_status=recognition_status,recognition_errors=claims.get('rejected',[]))
         (self.folder/(scene['id']+'.map.json')).write_text(json.dumps(evidence))
         consolidated_png=map_png(snap,scene['pose'],previous,objects)
         (self.folder/(scene['id']+'.map.png')).write_bytes(consolidated_png)
@@ -373,7 +382,7 @@ class RoomMapper:
         with self.o.lock:
             self.o.map_frames[scene['id']]=consolidated_png
             self.o.job['objects']=objects
-            self.o.job['captures'].append({'observation_id':scene['id'],'pan':heading,'tilt':angle,'pose':scene['pose'],'heading_degrees':evidence['heading_degrees'],'image_stamp':scene['image_stamp'],'map_id':scene['map_id'],'map_sampled_at':captured_map_at,'map_available':True,'objects':records,'recognition_errors':claims.get('rejected',[])})
+            self.o.job['captures'].append({'observation_id':scene['id'],'pan':heading,'tilt':angle,'pose':scene['pose'],'heading_degrees':evidence['heading_degrees'],'image_stamp':scene['image_stamp'],'map_id':scene['map_id'],'map_sampled_at':captured_map_at,'map_available':True,'objects':records,'recognition_status':recognition_status,'recognition_errors':claims.get('rejected',[])})
         self.event('ROOM_OBJECTS_RECORDED',heading_degrees=heading,objects=records)
     def run(self,p):
         self.session=self.o.job['map_session'];self.folder=Path(self.o.job['saved_directory']);self.folder.mkdir(parents=True,exist_ok=True)

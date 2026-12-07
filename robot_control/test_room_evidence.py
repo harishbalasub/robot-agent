@@ -79,6 +79,23 @@ class RoomEvidenceTests(unittest.TestCase):
    if kind==b'IDAT':raw+=body
    offset+=size+12
   pixels=zlib.decompress(raw);self.assertIn(bytes([10,140,40]),pixels);self.assertIn(bytes([180]*3),pixels)
+ def test_recognition_timeout_preserves_photo_capture_and_existing_objects(self):
+  from .search_gateway import RecognitionError
+  with tempfile.TemporaryDirectory() as d:
+   m=object.__new__(RoomMapper);m.folder=Path(d);m.session='map';m.memory=ObjectMemory(Path(d)/'db')
+   existing=m.memory.record('map','old',[self.record(point=[.5,.5,0])])
+   m.guard=Mock();m.a=Mock();m.event=Mock()
+   m.snapshot=Mock(return_value={'map':{'width':10,'height':10,'resolution':.1,'origin':[0,0,0]},'data':[0]*100})
+   m.observe_inventory=Mock(return_value={'id':'slow','pose':{'x':.2,'y':.2,'yaw':0},'image_stamp':123,'map_id':'m'})
+   m.inventory_records=Mock()
+   m.o=SimpleNamespace(lock=threading.RLock(),job={'captures':[]},frames={'slow':b'jpeg'},map_frames={},vision=Mock(side_effect=RecognitionError('Vision response timed out for this capture')))
+   m.capture(0,0)
+   self.assertEqual((Path(d)/'slow.jpg').read_bytes(),b'jpeg')
+   self.assertEqual(m.o.job['captures'][0]['recognition_status'],'INCOMPLETE')
+   self.assertEqual(m.o.job['captures'][0]['objects'],[])
+   self.assertEqual(m.o.job['objects'],existing);m.inventory_records.assert_not_called()
+   self.assertTrue(any(c.args[0]=='ROOM_RECOGNITION_INCOMPLETE' for c in m.event.call_args_list));m.memory.close()
+
  def test_capture_passes_context_and_saves_consolidated_map_evidence(self):
   with tempfile.TemporaryDirectory() as d:
    m=object.__new__(RoomMapper);m.folder=Path(d);m.session='map';m.memory=ObjectMemory(Path(d)/'db')
@@ -87,7 +104,7 @@ class RoomEvidenceTests(unittest.TestCase):
    m.snapshot=Mock(return_value=snap)
    scene={'id':'frame','pose':{'x':.2,'y':.2,'yaw':1.2},'image_stamp':123,'map_id':'m'}
    m.observe_inventory=Mock(return_value=scene);m.inventory_records=Mock(return_value=[self.record(point=[.5,.5,0])])
-   m.o=SimpleNamespace(lock=threading.RLock(),job={'captures':[]},frames={'frame':b'jpeg'},map_frames={},vision=Mock(return_value={'objects':[]}))
+   m.o=SimpleNamespace(lock=threading.RLock(),job={'captures':[]},frames={'frame':b'jpeg'},map_frames={},vision=Mock(return_value={'objects':[{'label':'chair'}]}))
    m.capture(0,0)
    context=m.o.vision.call_args.args[0]['room_context'];self.assertEqual(context['capture_pose']['yaw'],1.2)
    self.assertEqual(m.o.job['objects'][0]['observed_from']['yaw'],1.2)
