@@ -2,12 +2,41 @@ import tempfile,unittest,struct,zlib,threading
 from pathlib import Path
 from unittest.mock import Mock
 from types import SimpleNamespace
-from .room_evidence import filter_room_detections,map_png
+from .room_evidence import filter_room_detections,map_png,add_landmark_regions
 from .room_mapping import ObjectMemory,RoomMapper
 
 class RoomEvidenceTests(unittest.TestCase):
  def record(self,label='chair',point=None,match='',score=0):
   return {'label':label,'appearance':'black seat','localized':point is not None,'point':point,'match_object_id':match,'match_confidence':score,'observed_from':{'x':0,'y':0,'yaw':0},'heading_degrees':0,'bbox':[.1,.1,.4,.4],'confidence':.95}
+ def relation(self):
+  return {'anchor_label':'TV','anchor_object_id':'','description':'On floor below TV','nearby':True,'confidence':.9}
+ def test_depthless_object_uses_current_measured_landmark_not_fake_point(self):
+  tv=self.record('TV',[1,0,1]);cube=self.record('dumbbells');cube['landmark_relation']=self.relation()
+  add_landmark_regions([tv,cube],[])
+  self.assertFalse(cube['localized']);self.assertIsNone(cube['point'])
+  self.assertEqual(cube['estimated_region']['center'],[1,0]);self.assertNotIn('estimated_region',tv)
+ def test_uncertain_ambiguous_and_unmeasured_anchors_do_not_create_regions(self):
+  for anchors,nearby,confidence in (([self.record('TV')],True,.9),([self.record('TV',[1,0,1]),self.record('TV',[2,0,1])],True,.9),([self.record('TV',[1,0,1])],False,.9),([self.record('TV',[1,0,1])],True,.4)):
+   target=self.record('dumbbells');target['landmark_relation']={**self.relation(),'nearby':nearby,'confidence':confidence}
+   add_landmark_regions(anchors+[target],[]);self.assertNotIn('estimated_region',target)
+ def test_historical_anchor_requires_visible_identity(self):
+  known={**self.record('TV',[1,0,1]),'object_id':'tv1'}
+  tv=self.record('TV',match='tv1',score=.95);target=self.record('dumbbells')
+  target['landmark_relation']={**self.relation(),'anchor_object_id':'tv1'}
+  add_landmark_regions([target],[known]);self.assertNotIn('estimated_region',target)
+  add_landmark_regions([tv,target],[known]);self.assertIn('estimated_region',target)
+ def test_bad_relation_rejected_and_good_relation_retained(self):
+  base={'label':'dumbbells','bbox':[.1,.1,.4,.4],'confidence':.9,'appearance':'black','match_object_id':'','match_confidence':0,'landmark_relation':self.relation()}
+  result=filter_room_detections({'objects':[base,{**base,'landmark_relation':{**self.relation(),'confidence':float('nan')}}]})
+  self.assertEqual(result['objects'],[base]);self.assertEqual(len(result['rejected']),1)
+ def test_estimates_persist_but_measured_position_wins(self):
+  with tempfile.TemporaryDirectory() as d:
+   m=ObjectMemory(Path(d)/'db');target=self.record('dumbbells');target['landmark_relation']=self.relation()
+   add_landmark_regions([self.record('TV',[1,0,1]),target],[])
+   initial=m.record('map','a',[target])[0];self.assertIn('estimated_region',initial)
+   # A measured observation must never retain an inferred region.
+   measured={**target,'localized':True,'point':[1,0,0]}
+   objects=m.record('map','b',[measured]);self.assertNotIn('estimated_region',next(o for o in objects if o['localized']));m.close()
  def test_alias_match_preserves_id_and_all_observation_poses(self):
   with tempfile.TemporaryDirectory() as d:
    m=ObjectMemory(Path(d)/'db');a=m.record('map','first',[self.record(point=[1,0,0])])[0]

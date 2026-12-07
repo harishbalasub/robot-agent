@@ -132,6 +132,7 @@ class ObjectMemory:
                 'observation_count':old.get('observation_count',1 if old else 0)+1,'evidence':old.get('evidence',[])+[evidence]}
             if not valid and point_valid(old):merged.update(localized=True,point=old['point'],location_source_observation_id=old.get('location_source_observation_id',old.get('observation_id')))
             elif valid:merged['location_source_observation_id']=capture
+            if merged.get('localized'):merged.pop('estimated_region',None)
             point=merged.get('point') if merged.get('localized') else None
             self.db.execute('INSERT OR REPLACE INTO objects VALUES (?,?,?,?,?,?)',(identifier,session,normalized(merged['label']),json.dumps(point),stamp,json.dumps(merged)))
             self.db.execute('INSERT INTO observations(session,capture,object_id,time,record) VALUES (?,?,?,?,?)',(session,capture,identifier,stamp,json.dumps(rec)))
@@ -346,6 +347,8 @@ class RoomMapper:
         claims=self.o.vision(scene,self.guard,inventory=True)
         records=self.inventory_records(scene,claims)
         for record in records:record.update(observed_from=scene['pose'],heading_degrees=evidence['heading_degrees'],map_id=scene['map_id'])
+        from .room_evidence import add_landmark_regions
+        add_landmark_regions(records,known)
         objects=self.memory.record(self.session,scene['id'],records)
         evidence.update(objects=records,consolidated_objects=objects)
         (self.folder/(scene['id']+'.map.json')).write_text(json.dumps(evidence))
