@@ -22,7 +22,7 @@ def main():
     cameras = CameraManager()
     navigation = NavigationManager()
     speech = SpeechManager()
-    search = SearchManager(navigation)
+    search = SearchManager(navigation,speech)
     handler = with_search_routes(with_speech_routes(with_navigation_routes(
         with_camera_routes(Handler, cameras), navigation), speech), search)
     server = None

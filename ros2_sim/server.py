@@ -97,7 +97,7 @@ def main():
         raise SystemExit(f'Missing simulator dependency: {e}. Source ROS 2 Humble and install the dependencies in ros2_sim/README.md. No simulated success or automatic transport fallback is used.')
     config=json.loads(Path(args.config).read_text()) if args.config else None
     executor=Executor(transport,config)
-    cameras=CameraManager();navigation=NavigationManager();speech=SpeechManager();search=SearchManager(navigation)
+    cameras=CameraManager();navigation=NavigationManager();speech=SpeechManager();search=SearchManager(navigation,speech)
     try:server=ThreadingHTTPServer((args.host,args.port),with_search_routes(with_speech_routes(with_navigation_routes(with_camera_routes(make_handler(executor),cameras),navigation),speech),search))
     except OSError as error:
         executor.close()
