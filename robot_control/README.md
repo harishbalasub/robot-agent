@@ -36,3 +36,19 @@ This experimental option needs stationary costmap verification with the actual
 chair/table and arm pose before a navigation trial. It cannot detect surfaces
 outside camera view, with invalid depth, or above its configured height range.
 It does not yet add semantic keep-out polygons covering entire furniture.
+
+### Approach a detected object
+
+Example chat: **Approach the detected door, stop 0.6 metres away, and face it.**
+The LLM receives the current-session SQLite object catalog and generates an
+`APPROACH_OBJECT` action with the full object ID and requested distance. Missing,
+ambiguous or estimated-only locations require clarification; no coordinates are
+invented. Runtime resolves the ID again against the current map session.
+
+The skill samples standoff poses on the robot's side of the measured point and
+uses native route preview to select a reachable pose. Review the purple route,
+confirm clearance, and use **Start reviewed route**. There is no new run button.
+Distance is XY distance from the robot base origin to the stored measured surface
+point, not bumper-to-door clearance. Final checks allow 15 cm distance error and
+8 degrees facing error. It does not open/cross doors or visually re-detect the
+object on arrival; stored object locations may change if furniture moves.

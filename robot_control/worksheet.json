@@ -114,6 +114,19 @@
         }
       },
       "contract": "Autonomous bounded live-SLAM room mapping. Defaults: camera_elevation_degrees=0 (horizontal), max_viewpoints=5 including initial position. Set camera once and hold it during the mission. Take one picture per viewpoint; try depth for 3 seconds then use RGB-only recognition. Store observations without invented coordinates if depth is unavailable. Display each photo and detections in chat. Choose known-free viewpoints preferably 1 metre apart, with 0.75 metre frontier fallback with randomized headings validated by native planning. Return to initial position and heading, then restore arm. Retain valid pose, LiDAR, odometry, obstacle avoidance and reviewed clearance for the held arm pose. Cancellation must not initiate automatic return."
+    },
+    "APPROACH_OBJECT": {
+      "parameters": {
+        "object_ref": {
+          "type": "string"
+        },
+        "distance_m": {
+          "type": "number",
+          "min": 0.3,
+          "max": 2
+        }
+      },
+      "contract": "Resolve a uniquely identified depth-measured object in the CURRENT map session. Preview a reachable standoff pose at distance_m from the measured surface point in XY, facing the object; human approves through the existing route controls. Native navigation executes; verify actual distance within 15 cm and facing within 8 degrees. Reject ambiguous, absent or estimated-only objects. Distance is from robot base origin, not bumper; no contact or passage through door."
     }
   }
 }

@@ -351,6 +351,27 @@
         "Verified return within 15 cm / 8\u00b0 or explicit needs-help",
         "Bounded coverage outcome, not guaranteed full-room coverage"
       ]
+    },
+    {
+      "name": "APPROACH_OBJECT",
+      "robot": "ROSOrin Pro",
+      "description": "Approach a previously detected, depth-localized object and face it. Uses current-session object memory and native route validation; waits for human route approval.",
+      "parameters": {
+        "object_ref": "Full object ID or unique recorded label",
+        "distance_m": "0.3\u20132 m from robot base origin to measured object surface point in XY"
+      },
+      "preconditions": [
+        "Unique measured object in current map",
+        "Fresh localization",
+        "Reachable approach and approved route"
+      ],
+      "postconditions": [
+        "Native arrival succeeded",
+        "Measured standoff within 15 cm and facing within 8 degrees"
+      ],
+      "outputs": [
+        "Selected object, approach pose and reviewed path"
+      ]
     }
   ],
   "description": "Implemented ROSOrin Pro capabilities. Availability distinguishes behavior-tree actions, standalone commands and recovery helpers; catalog entries do not enable arbitrary tree composition."

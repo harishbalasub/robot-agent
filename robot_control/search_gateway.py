@@ -340,6 +340,36 @@ class SearchManager:
         goal={'x':pose['x'],'y':pose['y'],'yaw':math.atan2(math.sin(pose['yaw']+delta),math.cos(pose['yaw']+delta))}
         plan=self.navigation.call('preview_rotation',{'goal':goal});checked=self.navigation.call('search_path_check',{'preview_token':plan['preview']['token']})
         return {'motion_commanded':False,'skill':'ROTATE_RELATIVE','relative_degrees':math.degrees(delta),'goal':goal,'clearance':checked}
+    def object_catalog(self):
+        from .room_mapping import ObjectMemory
+        session=self.navigation.state().get('bt_path')
+        path=Path(__file__).resolve().parent.parent/'session_logs'/'room_maps.sqlite3'
+        if not session or not path.exists():return {'map_session':session,'objects':[]}
+        memory=ObjectMemory(path)
+        try:objects=memory.objects(session)
+        finally:memory.close()
+        return {'map_session':session,'objects':[{k:o[k] for k in ('object_id','label','aliases','localized','point','last_seen','estimated_region') if k in o} for o in objects]}
+
+    @exclusive_preview
+    def preview_object(self,request):
+        from .object_approach import resolve_object,approach_goals
+        if set(request)!={'object_ref','distance_m'} or not isinstance(request['object_ref'],str):raise ValueError('Specify object_ref and distance_m')
+        state=self.navigation.state();session=state.get('bt_path');pose=state.get('pose')
+        if not session or not pose or state.get('connection_age_seconds',999)>2 or pose.get('age_seconds',999)>2:raise ValueError('Fresh map pose required')
+        if state.get('active') or state.get('navigation_pending'):raise ValueError('Stop navigation before selecting an object approach')
+        catalog=self.object_catalog()
+        if catalog['map_session']!=session:raise ValueError('Map session changed; regenerate the object approach')
+        obj=resolve_object(catalog['objects'],request['object_ref']);errors=[]
+        for goal in approach_goals(obj,pose,request['distance_m']):
+            current=self.navigation.state()
+            if current.get('bt_path')!=session:raise ValueError('Map session changed; regenerate the object approach')
+            try:plan=self.navigation.call('preview',{'goal':goal})
+            except ValueError as error:
+                if not str(error).startswith(('Target is','No safe path found')):raise
+                errors.append(str(error));continue
+            return {**plan,'goal':goal,'object':obj,'map_session':session,'distance_m':request['distance_m'],'motion_commanded':False}
+        raise ValueError('No reachable approach pose at the requested distance: '+(errors[-1] if errors else 'no candidates'))
+
     def start_room_mapping(self,request):
         from .room_mapping import validate_parameters,RoomMapper
         if request.get('clearance_confirmed') is not True:raise ValueError('Confirm room, arm and overhead clearance before Run')
@@ -534,6 +564,7 @@ def with_search_routes(base,manager):
         def do_GET(self):
             url=urlsplit(self.path)
             if url.path=='/api/robot/search/contract':self._json(200,{'skill_library':json.loads(Path(__file__).with_name('skill_library.json').read_text()),'tree_template':flatten_tree(tree_description()),'supported_target':'RED_CUBE','relation':'BEHIND','max_viewpoints':3,'timeout_seconds':180});return
+            if url.path=='/api/robot/search/objects':self._json(200,manager.object_catalog());return
             if url.path=='/api/robot/search/state':self._json(200,manager.state());return
             if url.path=='/api/robot/search/frame.jpg':
                 identifier=parse_qs(url.query).get('id',[''])[0]
@@ -559,7 +590,8 @@ def with_search_routes(base,manager):
                 if not 0<size<=10000:raise ValueError('Small JSON request required')
                 request=json.loads(self.rfile.read(size));command=path.rsplit('/',1)[-1]
                 if not isinstance(request,dict):raise ValueError('JSON object required')
-                if command=='reference_options':result=manager.reference_options(request)
+                if command=='preview_object':result=manager.preview_object(request)
+                elif command=='reference_options':result=manager.reference_options(request)
                 elif command=='select_reference':result=manager.select_reference(request)
                 elif command=='preview_scan':result=manager.preview_scan(request)
                 elif command=='preview':result=manager.preview_viewpoints(request)

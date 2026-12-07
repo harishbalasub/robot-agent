@@ -22,7 +22,8 @@ async function prepare(text){
  $('searchSpec').textContent=reviewedSpec||JSON.stringify({mission:text},null,2);$('searchTree').textContent='Generating behavior tree…';$('searchStatus').textContent='Generating behavior tree…';$('searchRun').disabled=true;$('searchPreview').disabled=true;$('searchReprepare').disabled=true;$('searchContents').hidden=false;$('searchEmpty').hidden=true;
  render();try{bridge.say('Agent','Compiling your mission with the robot worksheet and skill library. No motion will start.');
  [worksheet,library]=await Promise.all(['/robot_control/worksheet.json','/robot_control/skill_library.json'].map(async path=>{const r=await fetch(path,{cache:'no-store'});if(!r.ok)throw Error('Robot worksheet or skill library unavailable');return r.json();}));
- const nav=bridge.getNavigationState?.()||{};const context={connection:nav.status,pose:nav.pose,manipulation:window.RobotManipulationUI?.status()?.status,conversation:history.slice(-6)};
+ const catalog=await api('search/objects').catch(e=>({objects:[],error:e.message}));
+ const nav=bridge.getNavigationState?.()||{};const context={detected_objects:catalog.map_session===nav.bt_path?(catalog.objects||[]):[],object_catalog_error:catalog.error,map_session:nav.bt_path,connection:nav.status,pose:nav.pose,manipulation:window.RobotManipulationUI?.status()?.status,conversation:history.slice(-6)};
  const call=$('provider').value==='openai'?callOpenAI:callGemini;
  const candidate=await call(key,$('model').value.trim(),text,{domain:'ground_robot',prompt:planner.prompt(text,worksheet,library,context),schema:planner.schema(worksheet)});
  if(request!==version)return;planner.validate(candidate,worksheet,library);
@@ -96,10 +97,19 @@ async function runSkill(skill,p,node,v){
  }
  if(skill==='SPEAK'){await bridge.speakText(p.text);return true;}
  if(skill==='CHECK_CAMERA_AND_SPEAK'){const result=await bridge.checkCameraAndSpeak('Check camera for the red cube and speak the result');if(!result||result.verdict==='UNCERTAIN')throw Error('Camera result is uncertain');return true;}
- if(skill==='NAVIGATE'){
-  const result=await bridge.previewGoal(p);check(v);route=result.preview;routeApproved=false;$('searchClearance').checked=false;render();
+ if(skill==='NAVIGATE'||skill==='APPROACH_OBJECT'){
+  const result=skill==='APPROACH_OBJECT'?await api('search/preview_object',p):await bridge.previewGoal(p);
+  if(skill==='APPROACH_OBJECT'){bridge.selectGoal(result.goal);bridge.showSuggestedPath?.(result.path);bridge.say('Agent','Approach '+result.object.label+' to '+p.distance_m+' m from its measured location and face it. Review the purple route, confirm clearance, then Start reviewed route.');}
+ check(v);route=result.preview;routeApproved=false;$('searchClearance').checked=false;render();
   await waitFor(v,()=>routeApproved?true:undefined);const started=await api('navigation/navigate',{preview_token:route.token,ready_confirmed:true});route=null;render();
-  return waitFor(v,async()=>{await api('navigation/heartbeat',{});const s=await api('navigation/state');if(started.action_id&&s.action_id!==started.action_id)throw Error('Navigation action changed');if(s.status==='ARRIVED')return true;if(['NAVIGATION_FAILED','STOPPED','CANCELLED','STALE','ERROR'].includes(s.status))throw Error(s.reason||s.status);});
+  return waitFor(v,async()=>{await api('navigation/heartbeat',{});const s=await api('navigation/state');if(started.action_id&&s.action_id!==started.action_id)throw Error('Navigation action changed');if(s.status==='ARRIVED'){
+   if(skill==='APPROACH_OBJECT'){
+    const pos=s.pose,point=result.object.point;
+    if(s.bt_path!==result.map_session||!pos||![pos.x,pos.y,pos.yaw,pos.age_seconds].every(Number.isFinite)||pos.age_seconds>2)throw Error('Fresh pose in the original object map is required to verify approach');
+    const distance=Math.hypot(pos.x-point[0],pos.y-point[1]),yaw=Math.atan2(point[1]-pos.y,point[0]-pos.x),angle=Math.abs(Math.atan2(Math.sin(yaw-pos.yaw),Math.cos(yaw-pos.yaw)));
+    if(Math.abs(distance-p.distance_m)>.15||angle>8*Math.PI/180)throw Error('Navigation ended but requested object distance/facing was not reached');
+   }return true;
+  }if(['NAVIGATION_FAILED','STOPPED','CANCELLED','STALE','ERROR'].includes(s.status))throw Error(s.reason||s.status);});
  }
  throw Error('No executor for '+skill);
 }
