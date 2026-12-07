@@ -39,6 +39,7 @@ $('searchReferencePanel').hidden=!needsReference;
 if(needsReference&&referencePromptId!==job.id+String(job.outcome?.reason||'')){referencePromptId=job.id+String(job.outcome?.reason||'');referenceChoices=null;$('searchReferenceOptions').innerHTML='';bridge.say('Agent','Which obstacle do you mean? Choose the reference obstacle here in chat. The robot will wait for your answer.');clarifications.append($('searchReferencePanel'));$('searchReferencePanel').scrollIntoView({block:'nearest',behavior:'smooth'});Promise.resolve().then(()=>$('searchReferenceRefresh').onclick());}
 }
 const roomEvidenceShown=new Set();
+let roomInventoryView=null;
 function renderHumanGreetings(){
  for(const event of job.events||[]){
   if(!['HUMAN_GREETING_REQUESTED','HUMAN_GREETING_SKIPPED'].includes(event.type))continue;
@@ -76,13 +77,24 @@ function renderRoomMapping(){
  }
  const selected=(job.events||[]).filter(e=>['ROOM_VIEWPOINT_SELECTED','ROOM_NAVIGATION_LEG','ROOM_RETURN_TO_START'].includes(e.type)).at(-1);
  if(selected&&JSON.stringify(selected)!==lastEvent){lastEvent=JSON.stringify(selected);bridge.selectGoal(selected.goal);}
- const inventory=$('inventoryResults');inventory.replaceChildren();
- const summary=document.createElement('details');const title=document.createElement('summary');title.textContent='Consolidated objects: '+(job.objects?.length||0);summary.append(title);
- for(const object of job.objects||[]){const row=document.createElement('p');row.textContent=object.label+' #'+object.object_id?.slice(0,6)+' · '+(object.observation_count||1)+' observations · '+(object.localized?'position '+object.point.map(n=>n.toFixed(2)).join(', ')+' m':object.estimated_region?'estimated near '+object.estimated_region.anchor_label+' — '+object.estimated_region.description+' (amber diamond marker; not measured)':'position unknown')+(object.possible_duplicate_of?' · possible duplicate; not confirmed':'');summary.append(row);}inventory.append(summary);
+ renderConsolidatedObjects(job.objects||[],job.id);
  const detail='MAP_ROOM: hold camera → capture and record → select unvisited viewpoint (prefer 1 m; minimum 0.75 m) and random heading → navigate in ~1 m legs → repeat → return and restore arm\n'+
   'Visited viewpoints: '+(job.visited_viewpoints?.length||0)+' / '+(job.spec?.max_viewpoints||'?')+'\n'+(job.events?.at(-1)?.type||job.status);
  if(window.RobotMissionUI?.hasPlan?.())window.RobotMissionUI.setSkillDetail(detail);else {$('searchTree').textContent=detail;$('searchSpec').textContent=JSON.stringify(job.spec,null,2);}
  if(job.outcome&&lastOutcome!==job.id+job.status){lastOutcome=job.id+job.status;bridge.say('Agent','Room mapping: '+job.outcome.reason+'; returned to start: '+(job.outcome.returned_to_start?'yes':'no'));}
+}
+function renderConsolidatedObjects(objects,missionId){
+ const inventory=$('inventoryResults');
+ if(!roomInventoryView||roomInventoryView.missionId!==missionId){
+  const summary=document.createElement('details'),title=document.createElement('summary'),rows=document.createElement('div');
+  summary.append(title,rows);roomInventoryView={missionId,summary,title,rows,signature:null};
+ }
+ const view=roomInventoryView;
+ // Keep the disclosure element itself alive across polls and data updates.
+ if(view.summary.parentNode!==inventory)inventory.replaceChildren(view.summary);
+ const signature=JSON.stringify(objects);if(signature===view.signature)return;
+ view.signature=signature;view.title.textContent='Consolidated objects: '+objects.length;view.rows.replaceChildren();
+ for(const object of objects){const row=document.createElement('p');row.textContent=object.label+' #'+object.object_id?.slice(0,6)+' · '+(object.observation_count||1)+' observations · '+(object.localized?'position '+object.point.map(n=>n.toFixed(2)).join(', ')+' m':object.estimated_region?'estimated near '+object.estimated_region.anchor_label+' — '+object.estimated_region.description+' (amber diamond marker; not measured)':'position unknown')+(object.possible_duplicate_of?' · possible duplicate; not confirmed':'');view.rows.append(row);}
 }
 async function startRoomMapping(parameters){
  if(startPending||job.active)throw Error('Stop the active search first');
