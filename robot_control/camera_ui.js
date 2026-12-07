@@ -13,7 +13,7 @@
     const s=await r.json();if(!r.ok)throw new Error(s.error||'Camera gateway unavailable');return s;
   }
   async function refresh(){
-    if(busy||!panel.open)return;busy=true;
+    if(busy||(!panel.open&&!document.body.classList.contains('rosorin-monitor')))return;busy=true;
     try{
       const s=await api('state');el('rosorinCameraConnection').textContent=Object.values(s.cameras).every(c=>c.status==='LIVE')?'Both cameras live':'Camera status';
       for(const name of ['robot','workspace']){
