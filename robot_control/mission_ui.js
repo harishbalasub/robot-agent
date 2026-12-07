@@ -101,8 +101,28 @@ async function runSkill(skill,p,node,v){
   const result=skill==='APPROACH_OBJECT'?await api('search/preview_object',p):await bridge.previewGoal(p);
   if(skill==='APPROACH_OBJECT'){bridge.selectGoal(result.goal);bridge.showSuggestedPath?.(result.path);bridge.say('Agent','Approach '+result.object.label+' to '+p.distance_m+' m from its measured location and face it. Review the purple route, confirm clearance, then Start reviewed route.');}
  check(v);route=result.preview;routeApproved=false;$('searchClearance').checked=false;render();
-  await waitFor(v,()=>routeApproved?true:undefined);const started=await api('navigation/navigate',{preview_token:route.token,ready_confirmed:true});route=null;render();
-  return waitFor(v,async()=>{await api('navigation/heartbeat',{});const s=await api('navigation/state');if(started.action_id&&s.action_id!==started.action_id)throw Error('Navigation action changed');if(s.status==='ARRIVED'){
+  await waitFor(v,()=>routeApproved?true:undefined);let started=await api('navigation/navigate',{preview_token:route.token,ready_confirmed:true});route=null;render();
+  let recoveryFailures=0,progressPose=null;
+  return waitFor(v,async()=>{await api('navigation/heartbeat',{});const s=await api('navigation/state');check(v);if(started.action_id&&s.action_id!==started.action_id)throw Error('Navigation action changed');
+   if(skill==='APPROACH_OBJECT'){
+    if(s.bt_path!==result.map_session)throw Error('Object map session changed');
+    if(s.pose&&Number.isFinite(s.pose.x)&&Number.isFinite(s.pose.y)&&s.pose.age_seconds<=2){
+     if(!progressPose||Math.hypot(s.pose.x-progressPose.x,s.pose.y-progressPose.y)>=.5){progressPose={...s.pose};recoveryFailures=0;}
+    }
+    if(s.status==='NAVIGATION_FAILED'&&!s.active&&!s.navigation_pending&&s.reason==='Native navigation did not produce verified arrival'){
+     if(++recoveryFailures>10)throw Error('Object approach paused after 10 navigation retries without 0.5 m progress');
+     if(!s.pose||!Number.isFinite(s.pose.age_seconds)||s.pose.age_seconds>2)throw Error('Fresh localization required to retry object approach');
+     bridge.say('Agent','Native navigation interrupted before arrival. Replanning to the same '+result.object.label+' destination (retry '+recoveryFailures+'/10 without progress).');
+     events.push({time:new Date().toISOString(),message:'Retry object approach to same approved destination',goal:result.goal,attempt:recoveryFailures});
+     const next=await api('navigation/preview',{goal:result.goal});check(v);
+     const current=await api('navigation/state');check(v);
+     if(current.bt_path!==result.map_session||current.action_id!==s.action_id||current.active||current.navigation_pending||current.status!=='NAVIGATION_FAILED')throw Error('Navigation state changed during approach recovery');
+     bridge.showSuggestedPath?.(next.path);
+     started=await api('navigation/navigate',{preview_token:next.preview.token,ready_confirmed:true});
+     return undefined;
+    }
+   }
+   if(s.status==='ARRIVED'){
    if(skill==='APPROACH_OBJECT'){
     const pos=s.pose,point=result.object.point;
     if(s.bt_path!==result.map_session||!pos||![pos.x,pos.y,pos.yaw,pos.age_seconds].every(Number.isFinite)||pos.age_seconds>2)throw Error('Fresh pose in the original object map is required to verify approach');
