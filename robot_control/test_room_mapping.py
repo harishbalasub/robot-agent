@@ -23,6 +23,41 @@ class MappingTests(unittest.TestCase):
         goals=[c.args[0] for c in m.travel_leg.call_args_list]
         self.assertEqual([round(g['x'],2) for g in goals],[1,2,2.7])
         self.assertEqual([g['yaw'] for g in goals],[0,0,1.2]);self.assertEqual(m.snapshot.call_count,2)
+    def test_exploration_yields_after_one_leg_for_photo(self):
+        m=self.retry_mapper();del m.travel
+        m.a.plan.side_effect=lambda g:{'path':[[m.nav.state()['pose']['x'],0],[g['x'],0]]}
+        def arrive(g,plan):m.nav.state.return_value['pose']=dict(g)
+        m.travel_leg=Mock(side_effect=arrive)
+        reached=m.travel({'x':4,'y':0,'yaw':1},one_leg=True)
+        self.assertAlmostEqual(reached['x'],1);self.assertEqual(m.travel_leg.call_count,1)
+
+    def test_mapping_trusts_native_arrival_at_measured_pose(self):
+        m=self.retry_mapper()
+        m.nav.state.return_value['pose']={'x':.8,'y':.1,'yaw':.3}
+        m.travel_leg({'x':1,'y':0,'yaw':0},{})
+        m.a.navigate.assert_called_once();m.a.stop_and_verify.assert_called_once()
+
+    def test_return_uses_known_free_near_start_when_start_unknown(self):
+        m=self.retry_mapper();m.start={'x':1,'y':1,'yaw':0}
+        m.nav.state.return_value['pose']={'x':3,'y':3,'yaw':0}
+        m.snapshot.return_value=self.snapshot()
+        calls=[]
+        def plan(goal):
+            calls.append(goal)
+            if goal==m.start:raise ValueError('Target is in unknown space; map this area first')
+            return {}
+        m.a.plan.side_effect=plan
+        def arrive(goal):m.nav.state.return_value['pose']=dict(goal)
+        m.travel.side_effect=arrive;m.return_home()
+        goal=m.travel.call_args.args[0]
+        self.assertLessEqual(math.hypot(goal['x']-1,goal['y']-1),.5)
+        self.assertNotEqual(goal,m.start)
+        self.assertTrue(any(c.args[0]=='ROOM_RETURN_NEAR_START' for c in m.event.call_args_list))
+
+    def test_return_already_near_home_does_not_require_heading(self):
+        m=self.retry_mapper();m.start={'x':.2,'y':0,'yaw':math.pi}
+        m.return_home();m.travel.assert_not_called()
+
     def test_actual_travel_history_excludes_uncaptured_places(self):
         import threading
         from types import SimpleNamespace
@@ -66,20 +101,20 @@ class MappingTests(unittest.TestCase):
     def test_movement_resets_budget_even_after_native_abort(self):
         from .search_executor import NavigationReplan
         m=self.retry_mapper()
-        def travel(goal):
+        def travel(goal,one_leg=False):
             count=m.travel.call_count
             if count==9:m.nav.state.return_value['pose']={'x':.6,'y':0,'yaw':0}
             if count<18:raise NavigationReplan('aborted')
         m.travel.side_effect=travel
         with patch('robot_control.room_mapping.candidates',return_value=[{'x':2,'y':0,'yaw':0}]):
             target,ended=m.advance_viewpoint({})
-        self.assertIsNone(ended);self.assertIsNotNone(target);self.assertEqual(m.travel.call_count,18)
-        resets=[c for c in m.event.call_args_list if c.args[0]=='ROOM_NAVIGATION_PROGRESS']
-        self.assertEqual(len(resets),1);self.assertEqual(resets[0].kwargs['consecutive_failures'],0)
+        self.assertIsNone(ended);self.assertIsNotNone(target);self.assertEqual(m.travel.call_count,9)
+        resets=[c for c in m.event.call_args_list if c.args[0]=='ROOM_PARTIAL_PROGRESS_CAPTURE']
+        self.assertEqual(len(resets),1);self.assertEqual(target['x'],.6)
     def test_rotation_and_pose_jitter_do_not_reset_budget(self):
         from .search_executor import NavigationReplan
         m=self.retry_mapper()
-        def travel(goal):
+        def travel(goal,one_leg=False):
             m.nav.state.return_value['pose']={'x':.01*(m.travel.call_count%2),'y':0,'yaw':m.travel.call_count*.2}
             raise NavigationReplan('aborted')
         m.travel.side_effect=travel
@@ -197,7 +232,7 @@ class MappingTests(unittest.TestCase):
             c=m.record('map2','d',[rec(1)])[0];self.assertNotEqual(a['object_id'],c['object_id'])
             m.record('map1','e',[{'label':'chair','localized':False}]);m.close()
             m=ObjectMemory(path);self.assertEqual(len(m.record('map1','f',[])),3);m.close()
-    def test_rotation_segments_and_capture_sequence(self):
+    def test_five_short_leg_captures_then_return(self):
         import threading,time
         class Nav:
             pose={'x':0,'y':0,'yaw':0}
@@ -206,21 +241,21 @@ class MappingTests(unittest.TestCase):
         class Adapter:
             def check_safety(self):pass
             def stop_and_verify(self):pass
-            def plan(self,g):return {}
+            def plan(self,g):return {'path':[[o.navigation.pose['x'],o.navigation.pose['y']],[g['x'],g['y']]]}
         class Owner:
             def event(self,e):self.job['events'].append(e)
         with tempfile.TemporaryDirectory() as d:
             o=Owner();o.lock=threading.RLock();o.navigation=Nav();o.started=time.monotonic();o.job={'map_session':'map1','saved_directory':d,'events':[]};a=Adapter()
             m=RoomMapper(o,a,Path(d)/'db');turns=[];captures=[];travels=[]
-            def travel(g,rotation=False):
+            def travel(g,rotation=False,one_leg=False):
                 if rotation:turns.append(abs(math.atan2(math.sin(g['yaw']-o.navigation.pose['yaw']),math.cos(g['yaw']-o.navigation.pose['yaw']))))
                 travels.append(g);o.navigation.pose=dict(g)
             setups=[]
-            m.prepare_camera=lambda angle:setups.append(angle);m.travel=travel;m.snapshot=self.snapshot;m.capture=lambda angle,heading:captures.append((angle,heading))
-            with patch('robot_control.room_mapping.candidates',side_effect=[[{'x':1.2,'y':0,'yaw':0}],[{'x':2.4,'y':0,'yaw':0}]]),patch('robot_control.room_mapping.random.uniform',return_value=.5):
-                m.run({'camera_elevation_degrees':0,'max_viewpoints':3})
-            self.assertEqual(setups,[0]);self.assertEqual(len(captures),3)
-            self.assertEqual(captures[0],(0,0));self.assertAlmostEqual(captures[1][1],math.degrees(.5))
+            m.prepare_camera=lambda angle:setups.append(angle);m.travel_leg=lambda g,plan:travel(g);m.snapshot=self.snapshot;m.capture=lambda angle,heading:captures.append((angle,heading))
+            with patch('robot_control.room_mapping.candidates',return_value=[{'x':8,'y':0,'yaw':0}]),patch('robot_control.room_mapping.random.uniform',return_value=.5):
+                m.run({'camera_elevation_degrees':0,'max_viewpoints':5})
+            self.assertEqual(setups,[0]);self.assertEqual(len(captures),5)
+            self.assertEqual(captures[0],(0,0));self.assertEqual([v['x'] for v in m.visited],[0,1,2,3,4])
             self.assertTrue(all(v<=math.radians(40)+1e-9 for v in turns))
             self.assertEqual(travels[-1],{'x':0,'y':0,'yaw':0})
             self.assertTrue(o.job['outcome']['returned_to_start']);self.assertEqual(o.job['status'],'SUCCEEDED')

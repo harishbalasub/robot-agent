@@ -151,7 +151,7 @@ class RoomMapper:
         if self.nav.state().get('bt_path')!=self.session:raise ValueError('Map session changed; old coordinates cannot be reused')
     def snapshot(self):
         self.guard();s=self.nav.call('mapping_snapshot',{});self.memory.save_map(self.session,s);return s
-    def travel(self,g,rotation=False):
+    def travel(self,g,rotation=False,one_leg=False):
         if rotation:
             self.guard();return self.travel_leg(g,self.a.plan_rotation(g))
         while True:
@@ -169,7 +169,7 @@ class RoomMapper:
             self.event('ROOM_NAVIGATION_LEG',goal=leg,viewpoint=g,final_leg=final)
             self.travel_leg(leg,plan)
             self.record_position(self.nav.state()['pose'])
-            if final:return
+            if final or one_leg:return leg
             self.snapshot()  # Refresh the live map before the next leg.
 
     def record_position(self,pose):
@@ -181,14 +181,9 @@ class RoomMapper:
     def travel_leg(self,g,plan):
         self.guard()
         self.a.navigate(g,plan,None,None,'AUTO',on_pose=self.record_position)
-        # Independently confirm this skill's arrival tolerance, including heading.
-        from .navigation_contract import verified_action_arrival
-        deadline=time.monotonic()+3
-        while time.monotonic()<deadline:
-            self.guard();state=self.nav.state()
-            if verified_action_arrival(state,g,state.get('action_id'),.15,8):return
-            self.nav.call('heartbeat',{});time.sleep(.15)
-        raise ValueError('Room mapping arrival is outside 15 cm / 8 degree tolerance')
+        # Native navigation owns arrival. Mapping photographs the actual stopped
+        # pose; it does not require precise docking at a viewpoint or heading.
+        self.a.stop_and_verify();self.guard()
     def turn_to(self,yaw):
         # Reuse the existing <=45-degree swept-footprint rotation contract.
         for _ in range(12):
@@ -230,7 +225,7 @@ class RoomMapper:
             if target is None:return None,'NO_REACHABLE_CANDIDATES'
             self.event('ROOM_VIEWPOINT_SELECTED',goal=target,attempt=attempt)
             self.active_leg=target
-            try:self.travel(target)
+            try:reached=self.travel(target,one_leg=True)
             except NavigationReplan as error:
                 # Native Nav2 has aborted. Confirm rest and refresh the live map
                 # before planning again, including when it moved partway there.
@@ -239,6 +234,9 @@ class RoomMapper:
                 current=self.nav.state()['pose']
                 self.record_position(current)
                 distance=math.hypot(current['x']-checkpoint['x'],current['y']-checkpoint['y'])
+                if all(math.hypot(current['x']-v['x'],current['y']-v['y'])>=.5 for v in self.visited):
+                    self.event('ROOM_PARTIAL_PROGRESS_CAPTURE',pose=current,reason=str(error))
+                    return {k:current[k] for k in ('x','y','yaw')},None
                 if distance>=.5:
                     failures=0;checkpoint=dict(current)
                     self.event('ROOM_NAVIGATION_PROGRESS',distance_m=distance,pose=current,consecutive_failures=0,retry_limit=limit)
@@ -246,8 +244,47 @@ class RoomMapper:
                 self.event('ROOM_VIEWPOINT_NAVIGATION_FAILED',goal=target,reason=str(error),attempt=attempt,retrying=failures<limit,consecutive_failures=failures,retry_limit=limit)
                 if failures<limit:snap=self.snapshot()
                 continue
-            return target,None
+            return reached or target,None
         return None,'VIEWPOINT_NAVIGATION_RETRY_LIMIT_REACHED'
+
+    def return_home(self):
+        self.guard()
+        current=self.nav.state()['pose']
+        if math.hypot(current['x']-self.start['x'],current['y']-self.start['y'])<=.3:
+            self.event('ROOM_ALREADY_AT_START',pose=current,position_tolerance_m=.3)
+            return
+        goal=self.start
+        try:self.a.plan(goal)
+        except ValueError as error:
+            self.guard()
+            # Only planner destination errors admit a nearby known-free fallback.
+            if not any(t in str(error).lower() for t in ('unknown space','occupied','no safe path')):raise
+            snap=self.snapshot();meta=snap['map'];w=meta['width'];r=meta['resolution']
+            ox,oy,yaw=meta['origin'];c,s=math.cos(yaw),math.sin(yaw)
+            choices=[]
+            for index,value in enumerate(snap['data']):
+                if value!=0:continue
+                x,y=(index%w+.5)*r,(index//w+.5)*r
+                x,y=ox+c*x-s*y,oy+s*x+c*y
+                distance=math.hypot(x-self.start['x'],y-self.start['y'])
+                if distance<=.5:choices.append((distance,{'x':x,'y':y,'yaw':self.start['yaw']}))
+            goal=None
+            for _,candidate in sorted(choices,key=lambda item:item[0])[:40]:
+                self.guard()
+                try:self.a.plan(candidate)
+                except ValueError as rejected:
+                    self.guard()
+                    if not any(t in str(rejected).lower() for t in ('unknown space','occupied','no safe path')):raise
+                    continue
+                goal=candidate;break
+            if goal is None:raise ValueError('No reachable known-free return position within 0.5 m of start')
+            self.event('ROOM_RETURN_NEAR_START',goal=goal,original_start=self.start)
+        self.event('ROOM_RETURN_TO_START',goal=goal)
+        self.travel(goal)
+        self.guard();current=self.nav.state()['pose']
+        distance=math.hypot(current['x']-self.start['x'],current['y']-self.start['y'])
+        self.event('ROOM_RETURN_POSITION',pose=current,distance_from_start_m=distance)
+        if distance>.65:raise ValueError('Native return ended more than 0.65 m from start')
 
     def observe_inventory(self):
         deadline=time.monotonic()+3
@@ -332,7 +369,6 @@ class RoomMapper:
                 self.guard()
                 if time.monotonic()-self.o.started>=p['max_viewpoints']*300:result='EXPLORATION_TIME_LIMIT';break
                 actual={k:self.nav.state()['pose'][k] for k in ('x','y','yaw')}
-                if any(math.hypot(actual['x']-v['x'],actual['y']-v['y'])<.75 for v in self.visited):raise ValueError('Measured viewpoint spacing is below 0.75 metres')
                 self.visited.append(actual);self.event('ROOM_VIEWPOINT_REACHED',index=index+1,goal=target)
                 self.capture(p['camera_elevation_degrees'],math.degrees(actual['yaw']))
                 snap=self.snapshot()
@@ -351,10 +387,7 @@ class RoomMapper:
                 self.a.stop_and_verify();self.guard()
                 if getattr(self,'arm_begun',False) and not getattr(self,'arm_verified',False):raise ValueError('Camera movement unverified; restore arm before returning')
                 if hasattr(self,'start'):
-                    current=self.nav.state().get('pose')
-                    already=current and math.hypot(current['x']-self.start['x'],current['y']-self.start['y'])<=.15 and abs(math.atan2(math.sin(current['yaw']-self.start['yaw']),math.cos(current['yaw']-self.start['yaw'])))<=math.radians(8)
-                    self.event('ROOM_ALREADY_AT_START' if already else 'ROOM_RETURN_TO_START',goal=self.start)
-                    if not already:self.travel(self.start)
+                    self.return_home()
                     returned=True
                     self.snapshot()
                 if getattr(self,'arm_verified',False):
