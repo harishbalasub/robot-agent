@@ -1,0 +1,15 @@
+const fs=require('fs'),vm=require('vm'),assert=require('node:assert/strict');
+const nav=fs.readFileSync(__dirname+'/navigation_ui.js','utf8');
+const ctx={};vm.createContext(ctx);vm.runInContext(nav.slice(nav.indexOf('function greetingMarkersFor('),nav.indexOf('window.RobotChatBridge=')),ctx);
+const event={type:'HUMAN_GREETING_REQUESTED',observation_id:'a',time:123};
+const capture={observation_id:'a',pose:{x:1,y:2},objects:[{label:'person',localized:true,point:[3,4,1]}]};
+let marks=ctx.greetingMarkersFor([event],[capture],'map1');assert.deepEqual(Array.from(marks[0].point),[3,4]);assert.equal(marks[0].stack,'map1');assert.match(marks[0].label,/person last seen/);
+capture.objects[0].localized=false;marks=ctx.greetingMarkersFor([event],[capture],'map1');assert.deepEqual(Array.from(marks[0].point),[1,2]);assert.match(marks[0].label,/person location unknown/);
+assert.equal(ctx.greetingMarkersFor([event],[],'map1').length,0);
+assert.equal(ctx.greetingMarkersFor([{...event,type:'HUMAN_GREETING_SKIPPED'}],[capture],'map1').length,0);
+const src=fs.readFileSync(__dirname+'/search_ui.js','utf8');let chats=[],maps=[];
+Object.assign(ctx,{job:{id:'mission1',events:[event],captures:[],map_session:'map1'},bridge:{say:(...x)=>chats.push(x),markHumanGreetings:(...x)=>maps.push(x)},roomEvidenceShown:new Set()});
+vm.runInContext(src.slice(src.indexOf('function renderHumanGreetings('),src.indexOf('function renderRoomMapping(')),ctx);
+ctx.renderHumanGreetings();ctx.renderHumanGreetings();assert.equal(chats.length,1);assert.match(chats[0][1],/Hello Human/);
+ctx.job.captures=[capture];ctx.renderHumanGreetings();assert.equal(maps.at(-1)[1].length,1);assert.equal(chats.length,1);
+console.log('Human greeting chat deduplication, late capture, measured/unknown map positions passed');

@@ -41,10 +41,11 @@ if(needsReference&&referencePromptId!==job.id+String(job.outcome?.reason||'')){r
 const roomEvidenceShown=new Set();
 let roomInventoryView=null;
 function renderHumanGreetings(){
+ bridge.markHumanGreetings?.(job.events||[],job.captures||[],job.map_session);
  for(const event of job.events||[]){
   if(!['HUMAN_GREETING_REQUESTED','HUMAN_GREETING_SKIPPED'].includes(event.type))continue;
   const key=job.id+':greeting:'+event.observation_id;if(roomEvidenceShown.has(key))continue;roomEvidenceShown.add(key);
-  bridge.say('Agent',event.type==='HUMAN_GREETING_REQUESTED'?'Camera detection found a person. Requested speaker greeting: “Hello Human”.':'Person greeting skipped: '+event.reason);
+  bridge.say('Robot',new Date(event.time*1000).toLocaleTimeString()+' · '+(event.type==='HUMAN_GREETING_REQUESTED'?'Person detected — speaker greeting: “Hello Human” (requested). Recorded on the map when capture location is available.':'Person greeting skipped: '+event.reason));
  }
 }
 
