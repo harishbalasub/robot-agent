@@ -54,7 +54,7 @@ label{font-size:12px;font-weight:700;color:#39475d;display:block;margin-bottom:5
 <div id="rosorinCameraMessage" class="small">Live camera monitor. Use the separate map controls below for physical robot navigation.</div>
 <div class="robot-camera-grid">
 <div><h3>Robot camera</h3><p class="small" id="robotCameraStatus">DISCONNECTED</p><img id="robotCameraImage" class="stale-camera" alt="Robot camera not connected"/><p class="small robot-camera-source" id="robotCameraSource"></p></div>
-<div><h3>External workspace · Logitech C270</h3><p class="small" id="workspaceCameraStatus">DISCONNECTED</p><img id="workspaceCameraImage" class="stale-camera" alt="Workspace camera not connected"/><p class="small robot-camera-source" id="workspaceCameraSource"></p></div>
+<div><h3 id="workspaceCameraTitle">External workspace camera</h3><p class="small" id="workspaceCameraStatus">DISCONNECTED</p><img id="workspaceCameraImage" class="stale-camera" alt="Workspace camera not connected"/><label class="small" for="workspaceCameraSelect">USB camera on UI server</label><select id="workspaceCameraSelect" style="width:100%"><option value="">Loading USB cameras…</option></select><button type="button" id="refreshWorkspaceCameras">Refresh cameras</button><p class="small robot-camera-source" id="workspaceCameraSource"></p></div>
 </div>
 <p class="small">Camera monitoring is connected separately from mission execution. ROSOrin navigation uses separate map controls; the mission/arm adapter is not enabled here; the drone mission workspace below controls the drone simulators.</p>
 <div><a href="?robot=rosorin">ROSOrin camera workspace</a> · <a href="accountable_drone_agent_ros2_v3.html">Drone mission workspace</a></div>

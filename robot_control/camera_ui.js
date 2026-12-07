@@ -12,11 +12,27 @@
     const r=await fetch('/api/robot/cameras/'+path,body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const s=await r.json();if(!r.ok)throw new Error(s.error||'Camera gateway unavailable');return s;
   }
+  async function loadDevices(){
+    const select=el('workspaceCameraSelect');select.disabled=true;
+    try{const data=await api('devices');select.replaceChildren();
+      for(const d of data.devices){const option=document.createElement('option');option.value=d.device;option.textContent=d.label+' · '+d.device+(d.recommended?' (recommended)':'');select.append(option);}
+      if(!data.devices.length){const option=document.createElement('option');option.value='';option.textContent='No accessible USB cameras found';select.append(option);}
+      select.value=data.devices.some(d=>d.device===data.selected)?data.selected:data.default||'';
+    }catch(e){el('rosorinCameraMessage').textContent='USB camera list unavailable: '+e.message+'. Restart the existing gateway to load this update.';}
+    finally{select.disabled=!select.value;}
+  }
+  el('refreshWorkspaceCameras').onclick=loadDevices;
+  el('workspaceCameraSelect').onchange=async()=>{const select=el('workspaceCameraSelect');select.disabled=true;
+    try{await api('select',{device:select.value});frameVersions={};el('workspaceCameraImage').removeAttribute('src');el('rosorinCameraMessage').textContent='External camera selected. Use Connect cameras if disconnected.';await refresh();}
+    catch(e){el('rosorinCameraMessage').textContent=e.message;}finally{await loadDevices();}
+  };
+  loadDevices();
   async function refresh(){
     if(busy||(!panel.open&&!document.body.classList.contains('rosorin-monitor')))return;busy=true;
     try{
       const s=await api('state');el('rosorinCameraConnection').textContent=Object.values(s.cameras).every(c=>c.status==='LIVE')?'Both cameras live':'Camera status';
       for(const name of ['robot','workspace']){
+        if(name==='workspace')el('workspaceCameraTitle').textContent=s.cameras[name].label;
         const c=s.cameras[name],status=el(name+'CameraStatus'),image=el(name+'CameraImage');
         status.textContent=c.status+(c.age_seconds===null?'':` · received ${c.age_seconds.toFixed(1)} s ago`)+(c.error?' · '+c.error:'');
         status.className='small '+(c.status==='LIVE'?'ok':'no');

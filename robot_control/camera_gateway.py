@@ -2,6 +2,7 @@
 import base64,json,shlex,subprocess,sys,threading,time
 from pathlib import Path
 from urllib.parse import urlsplit
+from .usb_cameras import list_usb_cameras
 ROOT=Path(__file__).resolve().parent
 
 class CameraSource:
@@ -69,7 +70,23 @@ class CameraManager:
     def __init__(self,config=None):
         self.config=config or json.loads((ROOT/'cameras.json').read_text());self.sources={name:CameraSource(c) for name,c in self.config['sources'].items()};self.lock=threading.Lock()
     def state(self):return {'robot':self.config['robot'],'mode':'read_only_cameras','motion_enabled':False,'freshness_seconds':self.config['freshness_seconds'],'cameras':{n:s.state(self.config['freshness_seconds']) for n,s in self.sources.items()}}
+    def devices(self):
+        selected=self.sources['workspace'].config.get('device')
+        devices=list_usb_cameras(selected)
+        return {'devices':devices,'selected':selected,'default':devices[0]['device'] if devices else None}
+    def select_workspace(self,device):
+        with self.lock:
+            match=next((d for d in self.devices()['devices'] if d['device']==device),None)
+            if not match:raise ValueError('Choose an attached USB capture camera from the list')
+            old=self.sources['workspace']
+            running=bool(old.thread and old.thread.is_alive() and not old.stop_event.is_set())
+            old.stop()
+            self.sources['workspace']=CameraSource({'kind':'usb','device':device,'label':'External workspace · '+match['label']})
+            if running:self.sources['workspace'].start()
+        return self.state()
     def start(self):
+        selected=self.devices()
+        if selected['default'] and not any(d['device']==selected['selected'] for d in selected['devices']):self.select_workspace(selected['default'])
         with self.lock:
             for source in self.sources.values():source.start()
         return self.state()
@@ -87,6 +104,7 @@ def with_camera_routes(base,manager):
     class CameraHandler(base):
         def do_GET(self):
             path=urlsplit(self.path).path
+            if path=='/api/robot/cameras/devices':self._json(200,manager.devices());return
             if path=='/api/robot/cameras/state':self._json(200,manager.state());return
             if path.startswith('/api/robot/cameras/frame/'):
                 name=path.rsplit('/',1)[-1]
@@ -101,12 +119,15 @@ def with_camera_routes(base,manager):
                 super().do_POST();return
             origin=self.headers.get('Origin')
             if origin and origin!='http://'+self.headers.get('Host',''):self._json(403,{'error':'Use the app served by this gateway'});return
-            if path not in {'/api/robot/cameras/start','/api/robot/cameras/stop'}:self._json(404,{'error':'Unknown camera endpoint'});return
+            if path not in {'/api/robot/cameras/start','/api/robot/cameras/stop','/api/robot/cameras/select'}:self._json(404,{'error':'Unknown camera endpoint'});return
             try:
                 n=int(self.headers.get('Content-Length','0'))
                 if not 0<n<=1024:raise ValueError('Small JSON request required')
                 request=json.loads(self.rfile.read(n))
-                if request!={}:raise ValueError('Camera sources are configured on the server')
+                if path.endswith('/select'):
+                    if not isinstance(request,dict) or set(request)!={'device'} or not isinstance(request['device'],str):raise ValueError('Supply a USB camera device')
+                    self._json(200,manager.select_workspace(request['device']));return
+                if request!={}:raise ValueError('Empty request required')
                 if path.endswith('/start'):result=manager.start()
                 else:manager.close();result=manager.state()
                 self._json(200,result)
