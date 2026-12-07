@@ -172,21 +172,31 @@ class RoomMapper:
             self.guard();return self.travel_leg(g,self.a.plan_rotation(g))
         while True:
             self.guard();current=self.nav.state()['pose'];self.record_position(current)
-            plan=self.plan_leg(g);leg,final=route_leg(plan,current,g)
-            # Revalidate each intermediate destination. If its new route detours,
-            # shorten it again before dispatch instead of sending a long leg.
-            for _ in range(5):
-                if final:break
-                plan=self.plan_leg(leg);shorter,fits=route_leg(plan,current,leg)
-                if fits:break
-                leg=shorter
-            else:raise ValueError('Could not plan a short room-navigation leg')
+            plan,leg,final=self.short_leg_plan(g,current)
             self.active_leg=leg
             self.event('ROOM_NAVIGATION_LEG',goal=leg,viewpoint=g,final_leg=final)
             self.travel_leg(leg,plan)
             self.record_position(self.nav.state()['pose'])
             if final or one_leg:return leg
             self.snapshot()  # Refresh the live map before the next leg.
+
+    def short_leg_plan(self,goal,current):
+        from .search_executor import NavigationReplan
+        original=self.plan_leg(goal);last_error=None
+        for length in (1.0,.75,.5,.3):
+            leg,final=route_leg(original,current,goal,max_distance=length)
+            if final:return original,leg,True
+            try:
+                for _ in range(5):
+                    plan=self.plan_leg(leg)
+                    shorter,fits=route_leg(plan,current,leg,max_distance=length)
+                    if fits:
+                        if length<1:self.event('ROOM_SHORTER_LEG_SELECTED',goal=leg,max_distance_m=length)
+                        return plan,leg,False
+                    leg=shorter
+                last_error=NavigationReplan('Could not plan a short room-navigation leg')
+            except NavigationReplan as error:last_error=error
+        raise last_error
 
     def record_position(self,pose):
         point={k:pose[k] for k in ('x','y','yaw')}
@@ -246,7 +256,7 @@ class RoomMapper:
                 # Native Nav2 has aborted. Confirm rest and refresh the live map
                 # before planning again, including when it moved partway there.
                 self.a.stop_and_verify();self.guard()
-                self.failed.append(self.active_leg);rejected=self.active_leg
+                self.failed.extend([dict(self.active_leg),dict(target)]);rejected=target
                 current=self.nav.state()['pose']
                 self.record_position(current)
                 distance=math.hypot(current['x']-checkpoint['x'],current['y']-checkpoint['y'])
@@ -270,7 +280,10 @@ class RoomMapper:
             self.event('ROOM_ALREADY_AT_START',pose=current,position_tolerance_m=.3)
             return
         goal=self.start
-        try:self.a.plan(goal)
+        try:
+            self.a.plan(goal)
+            self.event('ROOM_RETURN_TO_START',goal=goal)
+            self.travel(goal)
         except ValueError as error:
             self.guard()
             # Only planner destination errors admit a nearby known-free fallback.
@@ -287,16 +300,16 @@ class RoomMapper:
             goal=None
             for _,candidate in sorted(choices,key=lambda item:item[0])[:40]:
                 self.guard()
-                try:self.a.plan(candidate)
+                try:
+                    self.a.plan(candidate)
+                    self.event('ROOM_RETURN_NEAR_START',goal=candidate,original_start=self.start)
+                    self.travel(candidate)
                 except ValueError as rejected:
                     self.guard()
                     if not any(t in str(rejected).lower() for t in ('unknown space','occupied','no safe path')):raise
                     continue
                 goal=candidate;break
             if goal is None:raise ValueError('No reachable known-free return position within 0.5 m of start')
-            self.event('ROOM_RETURN_NEAR_START',goal=goal,original_start=self.start)
-        self.event('ROOM_RETURN_TO_START',goal=goal)
-        self.travel(goal)
         self.guard();current=self.nav.state()['pose']
         distance=math.hypot(current['x']-self.start['x'],current['y']-self.start['y'])
         self.event('ROOM_RETURN_POSITION',pose=current,distance_from_start_m=distance)

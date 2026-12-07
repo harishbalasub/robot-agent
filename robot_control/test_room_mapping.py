@@ -62,7 +62,7 @@ class MappingTests(unittest.TestCase):
         m=self.retry_mapper();del m.travel
         east={'x':3,'y':0,'yaw':0};west={'x':-1,'y':0,'yaw':0}
         def plan(g):
-            if .9<g['x']<1.1:raise ValueError('Target is in unknown space; map this area first')
+            if 0<g['x']<3:raise ValueError('Target is in unknown space; map this area first')
             return {'path':[[0,0],[g['x'],g['y']]]}
         m.a.plan.side_effect=plan
         def arrived(g,plan):m.nav.state.return_value['pose']=dict(g)
@@ -71,7 +71,7 @@ class MappingTests(unittest.TestCase):
             reached,reason=m.advance_viewpoint({})
         self.assertIsNone(reason);self.assertEqual(reached['x'],-1)
         m.snapshot.assert_called_once();m.travel_leg.assert_called_once()
-        self.assertEqual(m.failed[0]['x'],1)
+        self.assertAlmostEqual(m.failed[0]['x'],.3);self.assertEqual(m.failed[1]['x'],3)
         self.assertTrue(any(c.args[0]=='ROOM_LEG_PLAN_REJECTED' for c in m.event.call_args_list))
     def test_unknown_recheck_after_initial_preview_is_retried(self):
         m=self.retry_mapper();del m.travel
@@ -86,6 +86,34 @@ class MappingTests(unittest.TestCase):
         try:m.plan_leg({'x':1,'y':0,'yaw':0})
         except ValueError as error:self.assertNotIsInstance(error,NavigationReplan)
         else:self.fail('Expected sensor error')
+
+    def test_unknown_one_metre_endpoint_uses_shorter_validated_leg(self):
+        m=self.retry_mapper();del m.travel
+        def plan(g):
+            if .9<g['x']<1.1:raise ValueError('Target is in unknown space; map this area first')
+            return {'path':[[0,0],[g['x'],0]]}
+        m.a.plan.side_effect=plan;m.travel_leg=Mock()
+        reached=m.travel({'x':3,'y':0,'yaw':0},one_leg=True)
+        self.assertAlmostEqual(reached['x'],.75)
+        self.assertAlmostEqual(m.travel_leg.call_args.args[0]['x'],.75)
+    def test_failed_destination_is_excluded_not_just_intermediate_leg(self):
+        from .search_executor import NavigationReplan
+        m=self.retry_mapper();target={'x':3,'y':0,'yaw':0}
+        def abort(g,one_leg=False):
+            m.active_leg={'x':1,'y':0,'yaw':0};raise NavigationReplan('Native navigation did not produce verified arrival')
+        m.travel.side_effect=abort
+        with patch('robot_control.room_mapping.candidates',side_effect=[[target],[]]):m.advance_viewpoint({})
+        self.assertEqual([p['x'] for p in m.failed],[1,3])
+    def test_return_unknown_intermediate_leg_tries_nearby_home(self):
+        from .search_executor import NavigationReplan
+        m=self.retry_mapper();m.start={'x':1,'y':1,'yaw':0};m.snapshot.return_value=self.snapshot()
+        m.nav.state.return_value['pose']={'x':3,'y':3,'yaw':0}
+        def travel(g):
+            if g==m.start:raise NavigationReplan('Target is in unknown space; map this area first')
+            m.nav.state.return_value['pose']=dict(g)
+        m.travel.side_effect=travel;m.return_home()
+        self.assertEqual(m.travel.call_count,2)
+        self.assertLessEqual(math.hypot(m.travel.call_args.args[0]['x']-1,m.travel.call_args.args[0]['y']-1),.5)
 
     def test_actual_travel_history_excludes_uncaptured_places(self):
         import threading
