@@ -89,10 +89,12 @@ def map_png(snapshot,pose,previous,objects):
     for o in objects:
         if o.get('localized') and o.get('point'):dot(*pixel(*o['point'][:2]),(170,30,180))
         elif o.get('estimated_region'):
-            region=o['estimated_region'];x,y=region['center'];radius=region['radius_m']
-            for i in range(120):
-                if i%4<2:
-                    a=i*math.tau/120;dot(*pixel(x+radius*math.cos(a),y+radius*math.sin(a)),(210,130,0),1)
+            # Small screen-space diamond beside the measured anchor. It is a
+            # qualitative badge, not an object coordinate or a metric boundary.
+            x,y=pixel(*o['estimated_region']['center']);x+=8;y+=8
+            for dx in range(-4,5):
+                dy=4-abs(dx)
+                dot(x+dx,y+dy,(210,130,0),0);dot(x+dx,y-dy,(210,130,0),0)
     arrow(pose,(10,140,40))
     def chunk(kind,body):return struct.pack('!I',len(body))+kind+body+struct.pack('!I',zlib.crc32(kind+body)&0xffffffff)
     raw=b''.join(b'\0'+pixels[y*width*3:(y+1)*width*3] for y in range(height))
