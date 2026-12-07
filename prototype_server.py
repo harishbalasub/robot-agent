@@ -118,7 +118,7 @@ def extract_gemini_text(data: dict) -> str:
 
 
 def validated_image_inputs(images):
-    if not isinstance(images,list) or len(images)>2:raise ValueError("At most two inline images are supported")
+    if not isinstance(images,list) or len(images)>5:raise ValueError("At most five inline images are supported")
     result=[]
     for image in images:
         if not isinstance(image,dict) or set(image)!={"mime_type","data"} or image["mime_type"] not in ("image/jpeg","image/png"):raise ValueError("Only inline JPEG/PNG images are supported")
@@ -161,7 +161,7 @@ class Handler(SimpleHTTPRequestHandler):
             return
         try:
             n = int(self.headers.get("Content-Length", "0"))
-            if not 0<n<=6000000:raise ValueError("LLM request size exceeds limit")
+            if not 0<n<=15000000:raise ValueError("LLM request size exceeds limit")
             req = json.loads(self.rfile.read(n).decode("utf-8"))
             images = validated_image_inputs(req.get("images",[]))
             provider = str(req.get("provider", "")).lower()

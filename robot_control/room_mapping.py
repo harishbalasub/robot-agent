@@ -99,21 +99,45 @@ class ObjectMemory:
           (id INTEGER PRIMARY KEY, session TEXT, capture TEXT, object_id TEXT, time REAL, record TEXT);''')
     def save_map(self,session,snapshot):
         self.db.execute('INSERT OR REPLACE INTO maps VALUES (?,?,?)',(session,time.time(),json.dumps(snapshot)));self.db.commit()
-    def record(self,session,capture,records):
-        used=set()
-        for rec in records:
-            label=re.sub(r'[^a-z0-9 ]','',rec.get('label','').lower());label=' '.join(label.split())
-            point=rec.get('point');valid=rec.get('localized') and isinstance(point,list) and len(point)==3 and all(type(v) in (int,float) and math.isfinite(v) for v in point)
-            identifier=None;stamp=time.time()
-            if valid:
-                rows=self.db.execute('SELECT id,point FROM objects WHERE session=? AND label=?',(session,label)).fetchall()
-                close=[(math.dist(point,json.loads(q)),i) for i,q in rows if i not in used and math.dist(point,json.loads(q))<=.3]
-                identifier=min(close)[1] if close else uuid.uuid4().hex
-                used.add(identifier);rec={**rec,'object_id':identifier,'last_seen':stamp}
-                self.db.execute('INSERT OR REPLACE INTO objects VALUES (?,?,?,?,?,?)',(identifier,session,label,json.dumps(point),stamp,json.dumps(rec)))
-            self.db.execute('INSERT INTO observations(session,capture,object_id,time,record) VALUES (?,?,?,?,?)',(session,capture,identifier,stamp,json.dumps(rec)))
-        self.db.commit()
+    def objects(self,session):
         return [json.loads(row[0]) for row in self.db.execute('SELECT record FROM objects WHERE session=?',(session,))]
+    def record(self,session,capture,records):
+        known={o['object_id']:o for o in self.objects(session)};used=set()
+        def normalized(label):return ' '.join(re.sub(r'[^a-z0-9 ]','',label.lower()).split())
+        def point_valid(rec):
+            p=rec.get('point');return rec.get('localized') and isinstance(p,list) and len(p)==3 and all(type(v) in (int,float) and math.isfinite(v) for v in p)
+        def bearing_agrees(p,observer):
+            if not observer:return False
+            angle=math.atan2(p[1]-observer['y'],p[0]-observer['x'])-observer['yaw']
+            return abs(math.atan2(math.sin(angle),math.cos(angle)))<=math.radians(80)
+        for rec in records:
+            label=normalized(rec.get('label',''));valid=point_valid(rec);identifier=None;stamp=time.time()
+            proposed=rec.get('match_object_id');old=known.get(proposed)
+            if old and proposed not in used and rec.get('match_confidence',0)>=.9 and rec.get('confidence',1)>=.8:
+                old_valid=point_valid(old)
+                consistent=(math.dist(rec['point'],old['point'])<=.75 if valid and old_valid else
+                    bearing_agrees(old['point'],rec.get('observed_from')) if old_valid else
+                    bearing_agrees(rec['point'],old.get('observed_from')) if valid else False)
+                if consistent:identifier=proposed;rec['identity_method']='VLM_MATCH_WITH_GEOMETRY'
+                else:rec['possible_duplicate_of']=proposed;rec['identity_method']='UNCONFIRMED_MATCH'
+            if identifier is None and valid:
+                close=[(math.dist(rec['point'],o['point']),i) for i,o in known.items() if i not in used and point_valid(o) and normalized(o['label'])==label and math.dist(rec['point'],o['point'])<=.3]
+                if close:identifier=min(close)[1];rec['identity_method']='SAME_LABEL_NEARBY_DEPTH'
+            identifier=identifier or uuid.uuid4().hex;used.add(identifier);old=known.get(identifier,{})
+            rec.update(object_id=identifier,last_seen=stamp)
+            evidence={k:rec[k] for k in ('observation_id','image_stamp','observed_from','heading_degrees','map_id','bbox','label','localized') if k in rec}
+            evidence.setdefault('observation_id',capture)
+            merged={**rec,'label':old.get('label',rec['label']),'appearance':rec.get('appearance') or old.get('appearance',''),
+                'aliases':sorted(set(old.get('aliases',[])+[rec['label']])),
+                'observation_count':old.get('observation_count',1 if old else 0)+1,'evidence':old.get('evidence',[])+[evidence]}
+            if not valid and point_valid(old):merged.update(localized=True,point=old['point'],location_source_observation_id=old.get('location_source_observation_id',old.get('observation_id')))
+            elif valid:merged['location_source_observation_id']=capture
+            point=merged.get('point') if merged.get('localized') else None
+            self.db.execute('INSERT OR REPLACE INTO objects VALUES (?,?,?,?,?,?)',(identifier,session,normalized(merged['label']),json.dumps(point),stamp,json.dumps(merged)))
+            self.db.execute('INSERT INTO observations(session,capture,object_id,time,record) VALUES (?,?,?,?,?)',(session,capture,identifier,stamp,json.dumps(rec)))
+            known[identifier]=merged
+        self.db.commit()
+        return self.objects(session)
     def close(self):self.db.close()
 
 
@@ -265,13 +289,36 @@ class RoomMapper:
 
     def capture(self,angle,heading):
         self.guard();self.a.stop_and_verify()
-        scene=self.observe_inventory();claims=self.o.vision(scene,self.guard,inventory=True)
+        scene=self.observe_inventory();snap=self.snapshot()
+        from .room_evidence import map_png
+        known=self.memory.objects(self.session)
+        previous=self.o.job.get('captures',[])[-3:]
+        captured_map_at=time.time()
+        png=map_png(snap,scene['pose'],previous,known)
+        with self.o.lock:
+            self.o.map_frames={k:v for k,v in self.o.map_frames.items() if k in self.o.frames}
+            self.o.map_frames[scene['id']]=png
+        evidence={'map':snap,'map_sampled_at':captured_map_at,'image_stamp':scene['image_stamp'],'pose':scene['pose'],'heading_degrees':math.degrees(scene['pose']['yaw'])}
+        (self.folder/(scene['id']+'.map.json')).write_text(json.dumps(evidence))
+        (self.folder/(scene['id']+'.map.png')).write_bytes(png)
+        (self.folder/(scene['id']+'.context.map.png')).write_bytes(png)
+        scene['room_context']={'map_session':self.session,'map_metadata':snap['map'],'map_sampled_at':captured_map_at,
+            'image_stamp':scene['image_stamp'],'capture_pose':scene['pose'],'heading_degrees':evidence['heading_degrees'],
+            'known_objects':[{k:o[k] for k in ('object_id','label','appearance','aliases','localized','point','observed_from','observation_count','possible_duplicate_of') if k in o} for o in known[-100:]],
+            'previous_captures':[{k:c[k] for k in ('observation_id','pose','heading_degrees','image_stamp','objects') if k in c} for c in previous]}
+        claims=self.o.vision(scene,self.guard,inventory=True)
         records=self.inventory_records(scene,claims)
+        for record in records:record.update(observed_from=scene['pose'],heading_degrees=evidence['heading_degrees'],map_id=scene['map_id'])
         objects=self.memory.record(self.session,scene['id'],records)
+        evidence.update(objects=records,consolidated_objects=objects)
+        (self.folder/(scene['id']+'.map.json')).write_text(json.dumps(evidence))
+        consolidated_png=map_png(snap,scene['pose'],previous,objects)
+        (self.folder/(scene['id']+'.map.png')).write_bytes(consolidated_png)
         (self.folder/(scene['id']+'.jpg')).write_bytes(self.o.frames[scene['id']])
         with self.o.lock:
+            self.o.map_frames[scene['id']]=consolidated_png
             self.o.job['objects']=objects
-            self.o.job['captures'].append({'observation_id':scene['id'],'pan':heading,'tilt':angle,'pose':scene['pose'],'objects':records,'recognition_errors':claims.get('rejected',[])})
+            self.o.job['captures'].append({'observation_id':scene['id'],'pan':heading,'tilt':angle,'pose':scene['pose'],'heading_degrees':evidence['heading_degrees'],'image_stamp':scene['image_stamp'],'map_id':scene['map_id'],'map_sampled_at':captured_map_at,'map_available':True,'objects':records,'recognition_errors':claims.get('rejected',[])})
         self.event('ROOM_OBJECTS_RECORDED',heading_degrees=heading,objects=records)
     def run(self,p):
         self.session=self.o.job['map_session'];self.folder=Path(self.o.job['saved_directory']);self.folder.mkdir(parents=True,exist_ok=True)

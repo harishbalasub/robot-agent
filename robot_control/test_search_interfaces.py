@@ -82,4 +82,8 @@ class Interfaces(unittest.TestCase):
  def test_external_urls_and_mislabeled_images_rejected(self):
   for image in [{'url':'https://example.com/private.jpg'},{'mime_type':'image/jpeg','data':base64.b64encode(b'not an image').decode()}]:
    with self.assertRaises(ValueError):proxy.validated_image_inputs([image])
+ def test_room_context_allows_five_bounded_inline_images(self):
+  image={'mime_type':'image/jpeg','data':base64.b64encode(b'\xff\xd8\xffmock').decode()}
+  self.assertEqual(len(proxy.validated_image_inputs([image]*5)),5)
+  with self.assertRaises(ValueError):proxy.validated_image_inputs([image]*6)
 if __name__=='__main__':unittest.main()

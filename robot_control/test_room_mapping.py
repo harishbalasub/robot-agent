@@ -196,7 +196,7 @@ class MappingTests(unittest.TestCase):
             self.assertEqual(len(m.record('map1','c',[rec(1.05),rec(1.2)])),2)
             c=m.record('map2','d',[rec(1)])[0];self.assertNotEqual(a['object_id'],c['object_id'])
             m.record('map1','e',[{'label':'chair','localized':False}]);m.close()
-            m=ObjectMemory(path);self.assertEqual(len(m.record('map1','f',[])),2);m.close()
+            m=ObjectMemory(path);self.assertEqual(len(m.record('map1','f',[])),3);m.close()
     def test_rotation_segments_and_capture_sequence(self):
         import threading,time
         class Nav:
